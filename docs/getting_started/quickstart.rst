@@ -80,9 +80,9 @@ Response — the default ``aic_server`` container runs three apps out of the box
    }
 
 ``NetworkApp1`` and ``NetworkApp2`` both periodically send ``SET_GAIN`` to node
-8, which is why ``ConflictMitigator`` exists — it resolves the conflict by
-priority and re-queues only the winning command. ``NetworkApp1`` also declares
-``required_plugins = ["ConsolePlugin"]``; see :doc:`../user_guide/developing_plugins`.
+8. ``ConflictMitigator`` applies priority to commands it captures from their
+queues and re-queues the winner. Independent app threads can dispatch commands
+before interception, so the example does not guarantee priority across apps.
 See :doc:`../examples/conflict_mitigation` for the full pattern.
 
 Start an Application
@@ -156,7 +156,7 @@ Create a new file ``my_app.py``:
                print("[MyFirstApp] Waiting for measurements...")
                return
 
-           latest = measurements.get(3, [{}])[-1]
+           latest = (measurements.get(3) or [{}])[-1]
            gain = latest.get("amp1_target_gain", "N/A")
            tilt = latest.get("amp1_gain_tilt", "N/A")
 

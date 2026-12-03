@@ -134,6 +134,13 @@ class CommandBroker:
                 sys.stdout.flush()
 
 
+class CommandResultBroker(CommandBroker):
+    """Relay node command results: node PUSH -> broker PULL -> controller SUB."""
+
+    def __init__(self, context, recv_port=5564, send_port=5565):
+        super().__init__(context, recv_port, send_port)
+
+
 def main():
     context = zmq.Context()
     print("[MAIN] ZMQ Broker starting...")
@@ -149,6 +156,7 @@ def main():
     # - aic_apps PUSH to port 5556
     # - Broker PUBLISHes on port 5557 for nodes
     cmd_broker = CommandBroker(context, recv_port=5556, send_port=5557)
+    result_broker = CommandResultBroker(context, recv_port=5564, send_port=5565)
 
     # Start measurement broker in separate thread
     meas_thread = threading.Thread(target=meas_broker.run, daemon=True)
@@ -157,12 +165,14 @@ def main():
     # Start command broker in separate thread
     cmd_thread = threading.Thread(target=cmd_broker.run, daemon=True)
     cmd_thread.start()
+    threading.Thread(target=result_broker.run, daemon=True).start()
 
     print("[MAIN] Broker running. Press Ctrl+C to stop.")
     print("[MAIN] Nodes PUSH measurements to port 5555")
     print("[MAIN] Broker PUBLISHes measurements on port 5554 for aic_apps")
     print("[MAIN] aic_apps PUSH commands to port 5556")
     print("[MAIN] Broker PUBLISHes commands on port 5557 for nodes")
+    print("[MAIN] Nodes PUSH command results to port 5564; broker PUBLISHes on 5565")
     sys.stdout.flush()
 
     # Keep main thread alive

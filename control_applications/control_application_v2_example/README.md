@@ -2,15 +2,15 @@
 
 Canonical reference control application for **ai_nn_controller**. A single
 `aic_app.py` defines three cooperating apps that together demonstrate the
-framework's command registry, validators, agent-controlled operations, plugin
-dependency, and conflict-arbitration patterns.
+framework's command registry, validators, agent-controlled operations, and
+conflict-arbitration patterns.
 
 ## Apps defined here
 
 - **`NetworkApp1`** (`aic_app_id=1`) — reads measurements from all six optical
   dummy nodes (Amp1–3, ROADM1–3, ids 3–8) and periodically sends `SET_GAIN` to
-  ROADM3 (node 8). Declares `required_plugins = ["ConsolePlugin"]`, a
-  `@command_validator` on `SET_GAIN` (clamps `target_gain` to 0–25 dB and
+  ROADM3 (node 8). Declares a `@command_validator` on `SET_GAIN` (rejects
+  `target_gain` outside 0–25 dB and
   validates `amp_type`), and an `@agent_controlled` operation `optimize_gain`
   that an AI agent can call via MCP to adjust ROADM3's preamp gain using a
   named strategy (`max_snr` / `min_power` / `balanced`).
@@ -24,13 +24,6 @@ dependency, and conflict-arbitration patterns.
 See :doc:`/examples/conflict_mitigation` in the Sphinx docs (or
 `docs/examples/conflict_mitigation.rst`) and the repo-root `AGENT.md` for the
 full explanation of this pattern.
-
-## Plugin dependency
-
-`NetworkApp1` requires `ConsolePlugin` (from `plugins/console_plugin/`) to be
-installed. If it isn't, `AicController` raises a `RuntimeError` at startup
-listing the missing plugin. See `docs/user_guide/developing_plugins.rst` for
-how the plugin system works.
 
 ## Commands (`commands.py`)
 

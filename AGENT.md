@@ -43,7 +43,7 @@ developers.
 │
 ├── plugins/                       ← Your plugins go here
 │   └── console_plugin/            ← Reference plugin; copy this
-│       ├── aic_plugin.py          ← Plugin class definition
+│       ├── console_plugin.py       ← One-file plugin class definition
 │       ├── pyproject.toml         ← Package metadata + ai_nn_controller.plugin_init EP
 │       ├── Dockerfile             ← Required — plugin is installed from this image
 │       └── README.md
@@ -277,6 +277,40 @@ class MyApp(AicApp):
 The handler runs inside the next `process()` cycle with live measurements. An MCP tool
 named `MyApp_optimize_gain` is auto-generated.
 
+#### `@background_job` — slow work outside the process loop
+
+Use this for work such as training, polling an external service, or a long plugin call
+that must not delay measurements or command dispatch. The method returns a job record
+immediately; its `id` can be queried through the generated tools.
+
+```python
+from ai_nn_controller import background_job
+
+@aic_app(name="MyApp")
+class MyApp(AicApp):
+    @classmethod                         # @classmethod MUST be above @background_job
+    @background_job
+    def train_model(cls, model_id):
+        return cls.plugins["ModelRegistry"].train(model_id)
+
+    @classmethod
+    def process(cls, measurements):
+        job = cls.train_model("candidate-7")
+        cls.latest_training_job = job.id
+
+    @classmethod
+    def on_job_completed(cls, job):
+        if job.name == "train_model" and job.state == "succeeded":
+            cls.active_model = job.result
+```
+
+An app that declares a job receives two workers and 16 queued slots.
+If it is full, the call raises `RuntimeError`; no work is silently dropped. Stopping an
+app cancels queued work and discards results that arrive from work already running.
+The latest 100 terminal jobs are retained and available through the
+`{AppName}_get_job` MCP tool. The optional
+`on_job_completed(job)` hook always runs in the app's control-loop thread.
+
 #### Plugins — optional service dependencies
 
 ```python
@@ -286,7 +320,7 @@ class MyApp(AicApp):
 
     @classmethod
     def process(cls, measurements):
-        cls.plugins["ConsolePlugin"].log("tick")
+        cls.plugins["ConsolePlugin"].emit("process_tick")
 ```
 
 ### Step 6 — `pyproject.toml`
@@ -410,7 +444,7 @@ Python entry points at controller startup.
 ```
 plugins/
 └── my_plugin/
-    ├── aic_plugin.py
+    ├── my_plugin.py
     ├── pyproject.toml
     ├── Dockerfile             ← required
     └── README.md
@@ -419,7 +453,7 @@ plugins/
 Plugins are Python packages installed **inside** the app container — they do not run as
 separate services and do not need their own `docker-compose.yml`.
 
-### Step 2 — `aic_plugin.py`
+### Step 2 — `my_plugin.py`
 
 ```python
 from ai_nn_controller.plugin_framework import AicPlugin, aic_plugin
@@ -429,12 +463,13 @@ class MyPlugin(AicPlugin):
 
     @classmethod
     def connect(cls) -> None:
-        # Called at controller startup — open connections here
+        # Called at controller startup — open connections here. If any plugin
+        # fails, the controller rolls startup back in reverse connection order.
         pass
 
     @classmethod
     def disconnect(cls) -> None:
-        # Called at controller shutdown — release resources here
+        # Must also be safe after connect() performed only partial setup.
         pass
 
     @classmethod
@@ -459,7 +494,8 @@ Available base classes (pick one to inherit from instead of `AicPlugin` for type
 ### Step 3 — `pyproject.toml`
 
 The entry-point group `ai_nn_controller.plugin_init` is what makes the plugin
-auto-discoverable. The entry-point name format is `bundle_name:module_name`.
+auto-discoverable. Its name is an opaque identifier (for example, `my_plugin`);
+the value identifies the plugin class as `module:class`.
 
 ```toml
 [build-system]
@@ -473,10 +509,10 @@ requires-python = ">=3.9"
 dependencies = ["ai_nn_controller>=1.0.0"]
 
 [project.entry-points."ai_nn_controller.plugin_init"]
-"my_plugin:aic_plugin" = "ai_nn_controller.plugin_framework.entrypoints:bootstrap_plugin_bundle"
+my_plugin = "my_plugin:MyPlugin"
 
 [tool.setuptools]
-py-modules = ["aic_plugin"]
+py-modules = ["my_plugin"]
 ```
 
 ### Step 4 — `Dockerfile`
@@ -520,6 +556,49 @@ aic_server:
     && pip install --no-cache-dir /app
     && python3 aic_app.py --verbose"
 ```
+
+### Plugin configuration and secrets
+
+Use `os.getenv` for ordinary external-service configuration. For credentials,
+`Secret.from_env("MY_PLUGIN_PASSWORD")` returns a redacted `Secret`; call
+`.reveal()` only when passing it to the external client. Docker and Kubernetes
+secret mounts use the companion `MY_PLUGIN_PASSWORD_FILE` variable. Setting
+both forms is an error.
+
+```python
+import os
+from ai_nn_controller import Secret
+
+endpoint = os.getenv("MY_PLUGIN_URL")
+password = Secret.from_env("MY_PLUGIN_PASSWORD")
+client = connect(endpoint, password=password.reveal())
+```
+
+`structured_log` redacts conventional credential keys and `Secret` values. Use
+`format_http_error(status, reason, url)` from
+`ai_nn_controller.plugin_framework` for concise HTTP errors exposed through
+`last_error()`.
+
+Every decorated app and plugin receives a bound observability interface. Use
+one explicit scope around work worth measuring; successful scopes update metrics
+silently, while failures emit one redacted error and re-raise the exception.
+
+```python
+with cls.obs.observe("write", table="measurements"):
+    client.write(rows)
+
+cls.obs.log.info("batch_ready", rows=len(rows))
+cls.obs.metrics.increment("cache_hits_total")
+```
+
+Logs are JSON on stdout. Controller `verbose=True` enables DEBUG records and
+basename-only stack-frame metadata. Process-local metrics are available through
+`GET /metrics`; no metrics MCP tool is registered. Only `obs` is reserved on
+decorated apps and plugins.
+
+REST requests accept and echo a bounded `X-Correlation-ID`; invalid or missing values
+are replaced with a UUID. Background jobs inherit the context present when submitted.
+Use `bind_context()` only when an integration needs an additional explicit scope.
 
 ### Step 6 — Declare the plugin in the control app
 
@@ -710,10 +789,13 @@ automatically for each `@aic_app`-decorated class:
 |--------|------|-------------|
 | GET | `/apps` | List all registered apps |
 | GET | `/apps/{AppName}/info` | App configuration |
-| GET | `/apps/{AppName}/state` | Current state (`idle` / `running`) |
+| GET | `/apps/{AppName}/state` | Current state (`stopped` / `paused` / `running`) |
 | PUT | `/apps/{AppName}/state` | Change state: `{"state": "running"}` |
 | GET | `/apps/{AppName}/measurements` | Latest measurements buffer |
 | POST | `/apps/{AppName}/control` | Send a manual command |
+| GET | `/apps/{AppName}/commands` | List recent command receipts (`status`, `limit` filters) |
+| GET | `/apps/{AppName}/commands/{receipt_id}` | Get one command receipt (ACK / NACK / timeout state) |
+| GET | `/metrics` | Read process-local metrics; filter by name, app, or plugin |
 
 ### MCP Tools (served on port 8000/mcp)
 
@@ -724,6 +806,9 @@ automatically for each `@aic_app`-decorated class:
 | `{AppName}_set_state` | Set app state |
 | `{AppName}_{cmd_lower}` | One tool per command in `control_functions` |
 | `{AppName}_{name}` | One tool per `@agent_controlled` method |
+| `{AppName}_get_command_result` | Get a command receipt (apps with control functions) |
+| `{AppName}_list_command_results` | List recent command receipts (apps with control functions) |
+| `{AppName}_get_job` | Get a background job by ID |
 
 Tools are usable by any MCP-compatible AI agent (e.g. Claude via OpenCode):
 
@@ -738,12 +823,15 @@ opencode   # from the repository root, uses opencode.json for MCP config
 When multiple apps compete to send commands to the same node, use a dedicated
 `ConflictMitigator` app (see `control_application_v2_example/aic_app.py`):
 
-1. Give it the highest `aic_app_id` so it runs last in each cycle.
+1. Give it a unique `aic_app_id`; apps run in independent threads, so the ID does not determine execution order.
 2. In `process()`, drain `send_commands` from the managed apps.
 3. Group by `(node_id, command_name)` and apply a priority policy.
 4. Re-queue the winning command via `cls.add_command()`.
 
 The mitigator must declare `control_functions` for every node it may re-dispatch to.
+This pattern only resolves commands it captures before the managed apps dispatch them;
+it does not guarantee interception. Requeued commands use the mitigator's validators
+and command-result opt-in rather than those of the originating app.
 
 ---
 
@@ -757,6 +845,7 @@ relative paths.
 from ai_nn_controller.decorators.aic_app        import aic_app
 from ai_nn_controller.decorators.command_validator import command_validator
 from ai_nn_controller.decorators.agent_controlled import agent_controlled
+from ai_nn_controller import background_job
 from ai_nn_controller.AicApp                    import AicApp
 from ai_nn_controller.AicController             import AicController
 from ai_nn_controller.registry                  import register_command
@@ -785,7 +874,7 @@ from controlled_entity import ControlledEntity, node, NodeRunner
 ## Checklist: New Plugin
 
 - [ ] Directory created under `plugins/<name>/`
-- [ ] `aic_plugin.py` subclasses `AicPlugin` (or a typed mixin), decorated with `@aic_plugin(name="...", plugin_type="...")`
+- [ ] `<plugin_name>.py` subclasses `AicPlugin` (or a typed mixin), decorated with `@aic_plugin(name="...", plugin_type="...")`
 - [ ] `pyproject.toml` with `ai_nn_controller.plugin_init` entry point
 - [ ] `Dockerfile` — build context is repo root; installs `ai_nn_controller` then the plugin package
 - [ ] Plugin added to every consuming app's `Dockerfile` (before app install) and volume-mounted in the root `docker-compose.yml` `aic_server` service
@@ -836,5 +925,5 @@ node registrations.
 - Do not run a control application or node without `aic_register` and `node_msg_broker`
   already up (use `depends_on` in compose and a startup `sleep`).
 - Do not send commands from `process()` using raw ZMQ; always use `cls.add_command()`.
-- Do not place `@command_validator` or `@agent_controlled` above `@classmethod`; the
-  `@classmethod` decorator must be the outermost one.
+- Do not place `@command_validator`, `@agent_controlled`, or `@background_job` above
+  `@classmethod`; the `@classmethod` decorator must be the outermost one.

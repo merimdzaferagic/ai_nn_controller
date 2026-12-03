@@ -31,8 +31,13 @@ def aic_plugin(name: str, plugin_type: str = "generic"):
                      "monitoring", or "generic".
     """
     def wrapper(cls):
+        # Import lazily so the redaction helpers can be used while the plugin
+        # package itself is still being initialized.
+        from ..observability import attach_observer
+
         cls.u_name = name
         cls.plugin_type = plugin_type
+        attach_observer(cls, "plugin", name)
         PluginManager.register(name, cls)
         vprint(f"[PluginFramework] Registered plugin '{name}' (type: {plugin_type})")
         return cls

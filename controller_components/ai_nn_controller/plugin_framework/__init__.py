@@ -9,7 +9,8 @@
 from .AicPlugin import AicPlugin, StoragePlugin, ModelRegistryPlugin, MonitoringPlugin
 from .plugin_manager import PluginManager
 from .decorators import aic_plugin
-from .entrypoints import load_plugin_entrypoints, bootstrap_plugin_bundle
+from .entrypoints import load_plugin_entrypoints
+from .secrets import Secret, format_http_error
 from .validator import validate_app_plugins
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "PluginManager",
     "aic_plugin",
     "load_plugin_entrypoints",
-    "bootstrap_plugin_bundle",
+    "Secret",
+    "format_http_error",
     "validate_app_plugins",
 ]

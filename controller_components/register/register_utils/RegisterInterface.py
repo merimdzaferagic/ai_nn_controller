@@ -73,6 +73,7 @@ class RegisterInterface:
         self.network_node_list = 'network_node_list'
         self.network_node_pm_list = 'network_node_pm_list'
         self.network_node_ctrl_list = 'network_node_ctrl_list'
+        self.network_node_capabilities = 'network_node_capabilities'
         self.ai_app_namespace = 'ai_apps'
         self.ai_apps_list = 'ai_apps_list'
         self.ai_apps_info_list = 'ai_apps_info_list'
@@ -119,6 +120,12 @@ class RegisterInterface:
             node_id_str = network_node_n.split(":")[-1]
             registered_ctrl[int(node_id_str)] = list(self.redis_db.smembers(network_node_n))
         return registered_ctrl
+
+    def get_node_capabilities(self):
+        result = {}
+        for key in self.redis_db.keys(f'{self.network_node_namespace}:{self.network_node_capabilities}:*'):
+            result[int(key.split(':')[-1])] = json.loads(self.redis_db.get(key))
+        return result
     #     return self.registered_cells_ctrl
 
     def read_msg(self):
@@ -232,11 +239,15 @@ class RegisterInterface:
 
         # self.registered_cells_pm[int(node_id)] = available_pms
 
-    def register_available_ctrls(self, node_id, available_ctrls):
+    def register_available_ctrls(self, node_id, available_ctrls, capability_metadata=None):
         """Register available control functions for a network node."""
         if not self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}') or not self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
             raise Exception("E2 node not registered")
         self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_ctrl_list}:{int(node_id)}', *available_ctrls)
+        self.redis_db.set(
+            f'{self.network_node_namespace}:{self.network_node_capabilities}:{int(node_id)}',
+            json.dumps(capability_metadata or {}),
+        )
 
     def send_command(self, msg):
         self.consumer.send(msg)

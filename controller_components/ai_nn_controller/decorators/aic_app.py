@@ -10,6 +10,8 @@ from ..mcp.tool_generator import MCPToolGenerator
 from ..config import vprint
 from .command_validator import register_app_validators
 from .agent_controlled import register_app_agent_operations
+from .background_job import has_background_jobs, validate_background_jobs
+from ..command_results import app_consumes_command_results
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
@@ -58,7 +60,12 @@ def aic_app(name):
     """
     def wrapper(cls):
 
+        from ..observability import attach_observer
+
+        validate_background_jobs(cls)
+
         cls.u_name = name
+        attach_observer(cls, "app", name)
 
         # Auto-derive cell_ids from read_measurements and control_functions keys
         read_node_ids = set(getattr(cls, 'read_measurements', {}).keys())
@@ -70,7 +77,10 @@ def aic_app(name):
 
         # Initialize agent-controlled request queue and handler map
         cls.agent_requests = deque()
+        cls.command_results = deque()
         cls._agent_handlers = {}
+        cls._job_runner = None
+        cls._has_background_jobs = has_background_jobs(cls)
 
         # Per-class plugins dict — populated by AicController at startup
         # after all plugins have been loaded and validated.
@@ -91,6 +101,7 @@ def aic_app(name):
                 "control_loop_update_time": cls.control_loop_update_time,
                 "read_measurements": cls.read_measurements,
                 "control_functions": cls.control_functions,
+                "command_acknowledgments": app_consumes_command_results(cls),
             }
 
         @router.put("/state")
@@ -132,6 +143,17 @@ def aic_app(name):
                 return result
             except Exception as e:
                 raise HTTPException(status_code=500, detail=str(e))
+
+        @router.get("/commands/{receipt_id}")
+        def get_command_result(receipt_id: str):
+            receipt = AicManager.get_command_receipt(receipt_id)
+            if receipt is None or receipt.get("app_name") != name:
+                raise HTTPException(status_code=404, detail="Command receipt not found")
+            return receipt
+
+        @router.get("/commands")
+        def list_command_results(status: Optional[str] = None, limit: int = 100):
+            return {"receipts": AicManager.list_command_receipts(status, limit, name)}
 
         # Register the router with AicManager
         AicManager.add_router(name, router)

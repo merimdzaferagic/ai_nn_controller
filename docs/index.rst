@@ -1,5 +1,5 @@
 ai_nn_controller Documentation
-======================
+==============================
 
 Welcome to the documentation for **ai_nn_controller** — an open-source, AI-native network
 controller framework for building intelligent control applications across heterogeneous
@@ -45,7 +45,7 @@ Quick Example
 
        @classmethod
        def process(cls, measurements):
-           gain = measurements.get(3, [{}])[-1].get("gain", 0)
+           gain = (measurements.get(3) or [{}])[-1].get("gain", 0)
            if gain > 25:
                cls.add_command(("SET_GAIN", {"node_id": 3, "value": {"target_gain": 20}}))
 
@@ -72,10 +72,21 @@ User Guide
 
    user_guide/architecture
    user_guide/developing_apps
+   user_guide/background_jobs
+   user_guide/observability
    user_guide/developing_nodes
    user_guide/developing_plugins
    user_guide/commands
    user_guide/docker
+
+Design
+------
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Design
+
+   design/command_acknowledgments
 
 API Reference
 -------------
@@ -104,6 +115,7 @@ Examples
    examples/multi_node_monitoring
    examples/conflict_mitigation
    examples/plugin_example
+   examples/command_ack_demo
    examples/srsran_integration
 
 Contributing

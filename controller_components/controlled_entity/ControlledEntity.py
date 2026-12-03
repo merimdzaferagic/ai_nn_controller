@@ -67,6 +67,8 @@ class ControlledEntity:
 
     available_measurements = []
     available_controls = []
+    # Enable only when this node distribution can publish command results.
+    command_acknowledgments = False
     measurement_interval = 1.0
 
     def poll_measurements(self):

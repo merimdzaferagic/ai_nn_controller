@@ -14,9 +14,8 @@ ENV PYTHONUNBUFFERED=1
 
 # Verify the plugin registers correctly and its API works
 CMD ["python3", "-c", "\
-from aic_plugin import ConsolePlugin; \
+from console_plugin import ConsolePlugin; \
 ConsolePlugin.connect(); \
-ConsolePlugin.log('ConsolePlugin image is healthy'); \
-ConsolePlugin.log_event('docker_healthcheck', status='ok'); \
+ConsolePlugin.emit('docker_healthcheck', status='ok'); \
 ConsolePlugin.disconnect() \
 "]

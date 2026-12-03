@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modelardb-plugin"
+version = "0.1.0"
+description = "ModelarDB storage plugin for ai_nn_controller using Apache Arrow Flight"
+requires-python = ">=3.10"
+license = {text = "AGPL-3.0"}
+dependencies = ["ai_nn_controller>=1.0.0", "pyarrow>=16.0.0"]
+
+[project.entry-points."ai_nn_controller.plugin_init"]
+modelardb_plugin = "modelardb_plugin:ModelarDBPlugin"
+
+[tool.setuptools]
+py-modules = ["modelardb_plugin"]

@@ -12,7 +12,8 @@ ai_app_registration_ack = {
         "msg_type": "ack",
         "network_node_list": [],
         "list_of_pm": {},
-        "list_of_ctrl": {}
+        "list_of_ctrl": {},
+        "node_capabilities": {}
         }
 
 ai_app_access_ack = {
@@ -22,6 +23,7 @@ ai_app_access_ack = {
         "databus_ip": "",
         "ai_app_listen_port": "5554",
         "ai_app_send_command_port": "5556",
+        "ai_app_command_result_port": "5565",
         "msg_content": "Actions Registered"
         }
 
@@ -37,6 +39,7 @@ network_node_pm_availability_ack = {
         "databus_ip": "",
         "send_pm_port": "5555",
         "recv_command_port": "5557",
+        "send_command_result_port": "5564",
         "msg_type": "ack",
         "msg_content": "Available PMs Registered"
         }

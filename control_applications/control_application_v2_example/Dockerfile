@@ -9,9 +9,8 @@ RUN apt-get update && apt-get install -y net-tools procps curl
 COPY controller_components/ai_nn_controller/ /ai_nn_controller/
 RUN pip install /ai_nn_controller
 
-# Copy and install plugins (must come after framework, before the app)
-COPY plugins/console_plugin/ /console_plugin/
-RUN pip install --no-cache-dir /console_plugin
+# This app uses built-in observability and declares no plugin dependencies.
+# Apps using plugins install them after the framework and before the app.
 
 # Copy requirements file and install app-specific dependencies
 COPY control_applications/control_application_v2_example/requirements.txt .

@@ -173,8 +173,30 @@ class MyNetworkApp(AicApp):
     def process(cls, measurements):
         console = cls.plugins.get("ConsolePlugin")
         if console:
-            console.log_event("process_tick")
+            console.emit("process_tick")
 ```
+
+Every decorated app and plugin also receives the same small observability API:
+
+```python
+with cls.obs.observe("write", table="measurements"):
+    storage.write(rows)
+
+cls.obs.log.info("model_selected", version="candidate-7")
+cls.obs.metrics.increment("cache_hits_total")
+```
+
+`observe()` records success/failure and duration metrics, logs failures, and
+re-raises the original exception. Logs are JSON on stdout; controller
+`verbose=True` enables DEBUG records and basename-only stack frames. Metrics are
+available from `GET /metrics` and do not add an MCP tool.
+
+REST responses echo a validated `X-Correlation-ID` (or a generated UUID), and
+logs emitted during the HTTP request include it. Background jobs inherit the
+context present when they are submitted. Control cycles and queued agent
+requests do not automatically inherit an HTTP request's context. Advanced
+integrations can use `bind_context()` and `current_context()` from
+`ai_nn_controller` for scoped fields.
 
 See `docs/user_guide/developing_plugins.rst` for the full guide on writing and
 registering a plugin, and the repo-root `AGENT.md` for the complete

@@ -51,7 +51,7 @@ myst_enable_extensions = [
 templates_path = ['_templates']
 
 # Patterns to exclude from documentation
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
+exclude_patterns = ['_build', '.ai', 'Thumbs.db', '.DS_Store']
 
 # Source file extensions
 source_suffix = {

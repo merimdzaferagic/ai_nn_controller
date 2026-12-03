@@ -33,6 +33,7 @@ def handle_ai_app_msg(handler, msg):
             ack_msg['network_node_list'] = handler.get_network_nodes()
             ack_msg['list_of_pm'] = handler.get_list_of_pm()
             ack_msg['list_of_ctrl'] = handler.get_list_of_ctrl()
+            ack_msg['node_capabilities'] = handler.get_node_capabilities()
             # Send ack to ai_app
             handler.send_msg(ack_msg)
         except Exception as e:
@@ -59,6 +60,7 @@ def handle_ai_app_msg(handler, msg):
             ack_msg['databus_ip'] = handler.config['databus_ip_address']
             ack_msg['ai_app_listen_port'] = handler.config['pub_measurements']
             ack_msg['ai_app_send_command_port'] = handler.config['recv_commands']
+            ack_msg['ai_app_command_result_port'] = handler.config['pub_command_results']
             handler.send_msg(ack_msg)
         except Exception as e:
             print(e)
@@ -99,6 +101,7 @@ def handle_network_node_msg(handler, msg):
             ack_msg['databus_ip'] = handler.config['databus_ip_address']
             ack_msg['send_pm_port'] = handler.config['recv_measurements']
             ack_msg['recv_command_port'] = handler.config['pub_commands']
+            ack_msg['send_command_result_port'] = handler.config['recv_command_results']
             handler.send_msg(ack_msg)
         except Exception as e:
             print(e)
@@ -110,7 +113,7 @@ def handle_network_node_msg(handler, msg):
         print("Network Nodes sharing available Control Functions")
         print("ctrl_availability", msg['node_id'], msg['available_ctrls'])
         try:
-            handler.register_available_ctrls(msg['node_id'], msg['available_ctrls'])
+            handler.register_available_ctrls(msg['node_id'], msg['available_ctrls'], msg.get('capability_metadata'))
             ack_msg = messages.network_node_ctrl_availability_ack.copy()
             ack_msg['node_id'] = AIC_ID
             handler.send_msg(ack_msg)

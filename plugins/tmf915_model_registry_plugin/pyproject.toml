@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tmf915-model-registry-plugin"
+version = "0.1.0"
+description = "TMF915 model registry plugin for ai_nn_controller"
+requires-python = ">=3.10"
+license = {text = "AGPL-3.0"}
+dependencies = ["ai_nn_controller>=1.0.0"]
+
+[project.entry-points."ai_nn_controller.plugin_init"]
+tmf915_model_registry_plugin = "tmf915_model_registry_plugin:Tmf915ModelRegistryPlugin"
+
+[tool.setuptools]
+py-modules = ["tmf915_model_registry_plugin"]

@@ -430,7 +430,23 @@ Production Considerations
             cpus: '0.5'
             memory: 512M
 
-3. **Use secrets for sensitive data**
+3. **Use file-backed secrets for sensitive data**. Mount a Docker or Kubernetes
+   secret and configure the ``_FILE`` form consumed by ``Secret.from_env`` instead of
+   placing its plaintext in the container environment:
+
+   .. code-block:: yaml
+
+      secrets:
+        my_plugin_password:
+          file: ./secrets/my_plugin_password
+
+      services:
+        my_app:
+          secrets:
+            - my_plugin_password
+          environment:
+            MY_PLUGIN_PASSWORD_FILE: /run/secrets/my_plugin_password
+
 4. **Configure logging**:
 
    .. code-block:: yaml
