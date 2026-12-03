@@ -277,4 +277,3 @@ class RegisterInterface:
     # def __del__(self):
     #     self.producer.close()
     #     self.consumer.close()
-    #     self.contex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t.term()
