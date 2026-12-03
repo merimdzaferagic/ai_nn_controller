@@ -7,10 +7,11 @@ name = "console-plugin"
 version = "0.1.0"
 description = "Console logging plugin for ai_nn_controller — reference plugin implementation"
 requires-python = ">=3.9"
+license = {text = "AGPL-3.0"}
 dependencies = ["ai_nn_controller>=1.0.0"]
 
 [project.entry-points."ai_nn_controller.plugin_init"]
-"console_plugin:aic_plugin" = "ai_nn_controller.plugin_framework.entrypoints:bootstrap_plugin_bundle"
+console_plugin = "console_plugin:ConsolePlugin"
 
 [tool.setuptools]
-py-modules = ["aic_plugin"]
+py-modules = ["console_plugin"]

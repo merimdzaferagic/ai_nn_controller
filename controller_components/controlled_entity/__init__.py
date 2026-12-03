@@ -24,12 +24,14 @@ Usage:
 """
 
 from .ControlledEntity import ControlledEntity
+from .CommandOutcome import CommandOutcome
 from .NodeRunner import NodeRunner
 from .decorators.node import node
 from .config import NodeConfig, vprint
 
 __all__ = [
     "ControlledEntity",
+    "CommandOutcome",
     "NodeRunner",
     "node",
     "NodeConfig",

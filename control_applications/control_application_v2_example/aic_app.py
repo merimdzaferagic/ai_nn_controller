@@ -24,16 +24,11 @@ class NetworkControlApp(AicApp):
     periodic SET_GAIN commands to ROADM3. Conflict resolution is handled by
     the framework's CommandArbitrator (AIC_ARBITRATION_STRATEGY env var).
 
-    Demonstrates plugin usage: ConsolePlugin is declared as a required plugin.
-    If the console-plugin package is not installed the controller will refuse
-    to start and print a clear error listing the missing plugin.
-    Install it with: pip install -e plugins/console_plugin/
+    This application has no plugin dependency; install a plugin only when an
+    application explicitly declares it in ``required_plugins``.
     """
     aic_app_id = 1
     control_loop_update_time = 2
-
-    # Declare plugin dependencies — the controller validates these at startup.
-    required_plugins = ["ConsolePlugin"]
 
     read_measurements = {
         3: ["session_id", "amp1_target_gain", "amp1_gain_tilt", "amp1_target_power", "amp1_control_mode"],
@@ -107,32 +102,34 @@ class NetworkControlApp(AicApp):
 
     @classmethod
     def process(cls, measurements):
-        console = cls.plugins.get("ConsolePlugin")
-
-        if console:
-            console.log_event("process_tick", app="NetworkApp1", t=f"{time.time():.2f}")
-        else:
-            print(f"[NetworkApp1] Processing at {time.time():.2f}")
+        cls.obs.log.info("process_tick", observed_at=time.time())
 
         if not measurements:
             return
 
-        for node_id, label in [(3, "Amp1"), (4, "ROADM1"), (5, "Amp2"),
-                                (6, "Amp3"), (7, "ROADM2"), (8, "ROADM3")]:
-            latest = measurements.get(node_id, [None])[-1] if measurements.get(node_id) else None
-            if latest:
-                if console:
-                    console.log_measurement(node_id, latest)
-                else:
-                    print(f"  [{label}] {latest}")
+        with cls.obs.observe("measurement_batch", nodes=len(measurements)):
+            for node_id, label in [(3, "Amp1"), (4, "ROADM1"), (5, "Amp2"),
+                                    (6, "Amp3"), (7, "ROADM2"), (8, "ROADM3")]:
+                latest = measurements.get(node_id, [None])[-1] if measurements.get(node_id) else None
+                if latest:
+                    cls.obs.log.debug("measurement_received", node_id=node_id, node=label, data=latest)
 
         cls.command_counter += 1
         if cls.command_counter >= 5:
             cls.command_counter = 0
             payload = {"node_id": 8, "value": {"amp_type": "preamp", "target_gain": 10}}
-            if console:
-                console.log_command("SET_GAIN", payload)
+            cls.obs.log.info("command_queued", command="SET_GAIN", payload=payload)
             cls.add_command(("SET_GAIN", payload))
+
+    @classmethod
+    def on_command_result(cls, result):
+        """Log ACK, NACK, or timeout feedback from acknowledgment-capable nodes.
+
+        Defining this hook opts NetworkApp1 into command-result tracking.
+        The controller invokes it on the app's control-loop thread; it does
+        not retry commands or change the app's gain policy.
+        """
+        cls.obs.log.info("command_result", result=result)
 
 
 @aic_app(name="NetworkApp2")
@@ -171,19 +168,19 @@ class SecondApp(AicApp):
 
     @classmethod
     def process(cls, measurements):
-        print(f"[NetworkApp2] Processing at {time.time():.2f}")
+        cls.obs.log.info("process_tick", observed_at=time.time())
         if not measurements:
             return
 
         for node_id, label in [(3, "Amp1"), (8, "ROADM3")]:
             latest = measurements.get(node_id, [None])[-1] if measurements.get(node_id) else None
             if latest:
-                print(f"  [{label}] {latest}")
+                cls.obs.log.debug("measurement_received", node_id=node_id, node=label, data=latest)
 
         cls.command_counter += 1
         if cls.command_counter >= 5:
             cls.command_counter = 0
-            print("[NetworkApp2] Sending SET_GAIN to ROADM3 (node 8, preamp, gain=15)")
+            cls.obs.log.info("command_queued", command="SET_GAIN", node_id=8, target_gain=15)
             cls.add_command(("SET_GAIN", {"node_id": 8, "value": {"amp_type": "preamp", "target_gain": 15}}))
 
 
@@ -247,16 +244,18 @@ class ConflictMitigatorApp(AicApp):
             node_id = item["cmd"][1].get("node_id")
             by_target[(node_id, cmd_name)].append(item)
 
-        print(f"\n[ConflictMitigator] Evaluating {len(pending)} pending command(s)")
+        cls.obs.log.info("conflict_evaluation", pending=len(pending))
 
         for (node_id, cmd_name), contenders in by_target.items():
             if len(contenders) == 1:
-                print(f"  [Node {node_id}] {cmd_name}: single request from "
-                      f"{contenders[0]['app']} — forwarding")
+                cls.obs.log.info(
+                    "command_forwarded", node_id=node_id, command=cmd_name,
+                    source_app=contenders[0]["app"],
+                )
                 cls.add_command(contenders[0]["cmd"])
             else:
                 apps = [c["app"] for c in contenders]
-                print(f"  [Node {node_id}] {cmd_name}: CONFLICT between {apps}")
+                cls.obs.log.warning("command_conflict", node_id=node_id, command=cmd_name, apps=apps)
 
                 # Resolve by priority order
                 winner = None
@@ -271,7 +270,10 @@ class ConflictMitigatorApp(AicApp):
                     winner = contenders[0]
 
                 blocked = [c["app"] for c in contenders if c is not winner]
-                print(f"    ALLOWED: {winner['app']}  BLOCKED: {blocked}")
+                cls.obs.log.info(
+                    "command_conflict_resolved", node_id=node_id, command=cmd_name,
+                    allowed=winner["app"], blocked=blocked,
+                )
                 cls.add_command(winner["cmd"])
 
 

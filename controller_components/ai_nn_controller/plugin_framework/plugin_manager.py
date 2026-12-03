@@ -24,7 +24,12 @@ class PluginManager:
     @classmethod
     def register(cls, name: str, plugin_class: Type[AicPlugin]) -> None:
         if name in cls._plugins:
-            raise RuntimeError(f"A plugin named '{name}' is already registered.")
+            existing_class = cls._plugins[name]
+            raise RuntimeError(
+                f"A plugin named '{name}' is already registered by "
+                f"{existing_class.__module__}.{existing_class.__qualname__}; cannot register "
+                f"{plugin_class.__module__}.{plugin_class.__qualname__}."
+            )
         cls._plugins[name] = plugin_class
 
     @classmethod

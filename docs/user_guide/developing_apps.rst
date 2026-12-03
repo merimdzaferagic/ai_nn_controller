@@ -252,7 +252,7 @@ Use ``add_command()`` to queue commands for sending:
    @classmethod
    def process(cls, measurements):
        # Get current gain
-       latest = measurements.get(3, [{}])[-1]
+       latest = (measurements.get(3) or [{}])[-1]
        current_gain = latest.get("amp1_target_gain", 0)
 
        # Send command if gain is too high
@@ -285,6 +285,76 @@ Commands are tuples of ``(command_name, payload)``:
            }
        }
    )
+
+Receiving Command Results (Optional)
+------------------------------------
+
+``add_command()`` queues a command; it does not confirm that the node applied
+it. Define ``on_command_result`` directly on your decorated app class, or set
+``command_acknowledgments = True``, to opt in to asynchronous execution
+feedback:
+
+.. code-block:: python
+
+   @classmethod
+   def on_command_result(cls, result):
+       if result.status == "acknowledged":
+           cls.obs.log.info("command_applied", command_id=result.command_id,
+                            node_id=result.node_id, details=result.details)
+       else:
+           cls.obs.log.warning("command_unconfirmed", command_id=result.command_id,
+                               status=result.status, reason=result.reason)
+
+The controller requests a result only if the target node also advertises
+``command_acknowledgments = True``. Otherwise delivery remains fire-and-forget
+and the command's receipt is immediately ``sent``. An inherited base-class hook
+alone does not opt the app in.
+
+The callback receives a ``CommandResult`` with ``command_id``, ``node_id``,
+``command_name``, ``status``, ``reason``, and ``details``; ``command_id`` is the
+receipt ID, and ``result["field"]`` reads any field of the full receipt. Its
+status is
+``acknowledged`` (node handler success), ``nacked`` (node rejection or exception),
+or ``timed_out`` (still pending when the controller expires its deadline). The
+default timeout is ``AIC_COMMAND_ACK_TIMEOUT_SECONDS`` (5 seconds); set the app
+attribute ``command_ack_timeout_seconds`` to override it for one app.
+A timeout leaves execution uncertain; the controller does not retry commands
+automatically. An acknowledgment reports node-handler success, not independent
+verification of the physical device's state.
+
+Results are delivered on the app's control-loop thread before ``process()``;
+keep the hook fast. Pausing defers callbacks. Stopping discards queued
+callbacks, and results that complete while the app is stopped are not queued
+for its next run. An exception escaping the hook stops the app.
+
+Agents and operators read the same outcomes through command receipts. The
+REST/MCP control response returns ``pending`` (tracked) or ``sent``
+(fire-and-forget) with a ``receipt``; neither means confirmed execution. Query
+``GET /apps/{AppName}/commands/{receipt_id}`` or the
+``{AppName}_get_command_result`` MCP tool for the final state, which stays
+queryable after the app stops.
+See :doc:`../design/command_acknowledgments` for transport details and
+:doc:`../examples/command_ack_demo` for an ACK/NACK example.
+
+In ``control_application_v2_example``, ``NetworkApp1.on_command_result`` logs
+the outcome of its tracked commands. It demonstrates the optional callback;
+it does not change gain decisions or implement retries. Nodes that do not
+advertise acknowledgments will not trigger it.
+
+The example's ``ConflictMitigator`` can drain other apps' command queues and
+requeue the winning command as its own. Such commands are attributed to the
+mitigator, which does not define a result hook, so ``NetworkApp1`` will not
+receive feedback for them. The hook demonstrates tracking for commands
+dispatched under ``NetworkApp1``'s identity; use the dedicated acknowledgment
+demo to see the full result path without this requeueing behavior.
+
+Background Work and Diagnostics
+-------------------------------
+
+Use :doc:`background_jobs` for slow external calls or computations that must
+not hold up measurement processing and command dispatch. Use
+:doc:`observability` for the built-in ``cls.obs.log``, ``cls.obs.metrics``, and
+``cls.obs.observe`` interfaces. These diagnostics do not require a plugin.
 
 Command Validators (Optional)
 -----------------------------
@@ -410,7 +480,7 @@ This is useful when you want to:
        def handle_optimize_gain(cls, request, measurements):
            """Runs inside the process loop with access to live measurements."""
            node_id = request["node_id"]
-           latest = measurements.get(node_id, [{}])[-1] or {}
+           latest = (measurements.get(node_id) or [{}])[-1] or {}
            current_gain = latest.get("preamp_gain", 15.0)
            new_gain = min(current_gain + 2.0, cls.MAX_GAIN)
 
@@ -483,8 +553,9 @@ through ``cls.plugins``:
        @classmethod
        def process(cls, measurements):
            console = cls.plugins["ConsolePlugin"]
-           latest = measurements.get(3, [{}])[-1]
-           console.log_measurement(3, latest)
+           latest = (measurements.get(3) or [{}])[-1]
+           with cls.obs.observe("publish_measurement", node_id=3):
+               console.emit("measurement_received", node_id=3, data=latest)
 
 ``cls.plugins`` is populated by ``AicController`` at startup, after all
 plugin and app entry points have loaded. If a plugin listed in
@@ -608,7 +679,7 @@ Best Practices
 1. **Keep process() Fast**: Avoid blocking operations
 2. **Handle Missing Data**: Check if measurements exist before accessing
 3. **Use Rate Limiting**: Don't send commands every cycle
-4. **Log Important Events**: Use print or logging for debugging
+4. **Log Important Events**: Use ``cls.obs.log`` for contextual structured events
 5. **Validate Inputs**: Check measurement values before acting
 
 Example: Complete Application
@@ -657,7 +728,7 @@ Example: Complete Application
                return
 
            # Get current gain from node 3
-           amp_data = measurements.get(3, [{}])[-1]
+           amp_data = (measurements.get(3) or [{}])[-1]
            current_gain = amp_data.get("amp1_target_gain")
 
            if current_gain is None:

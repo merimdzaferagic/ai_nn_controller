@@ -262,7 +262,7 @@ AicController
            def handle_optimize_gain(cls, request, measurements):
                """Runs inside the process loop."""
                node_id = request["node_id"]
-               latest = measurements.get(node_id, [{}])[-1] or {}
+               latest = (measurements.get(node_id) or [{}])[-1] or {}
                new_gain = latest.get("preamp_gain", 15) + 2.0
                cls.add_command(("SET_GAIN", {"node_id": node_id, "value": {"target_gain": new_gain}}))
                return {"status": "applied", "new_gain": new_gain}
@@ -457,7 +457,7 @@ documented in full, since each is small and already covered in context:
    * - ``ai_nn_controller.arbitration``
      - ``CommandArbitrator`` — resolves duplicate/conflicting commands to the same node using a configurable strategy (``last_write_wins`` or ``min_gap``, set via ``AIC_ARBITRATION_STRATEGY``). See :doc:`../examples/conflict_mitigation`.
    * - ``ai_nn_controller.observability``
-     - ``structured_log`` — emits JSON-formatted log lines for key lifecycle events (measurement ingress, command egress, queue backpressure, agent request draining).
+     - The bound ``obs`` namespace for apps and plugins (``obs.log``, ``obs.metrics``, and ``obs.observe``), plus scoped correlation context. See :doc:`../user_guide/observability` for categories, exports, and examples.
    * - ``ai_nn_controller.plugin_framework``
      - Runtime service plugins (``AicPlugin``, ``required_plugins``). See :doc:`plugin_framework`.
    * - ``ai_nn_controller.plugins``

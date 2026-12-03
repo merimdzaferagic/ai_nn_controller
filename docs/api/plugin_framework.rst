@@ -49,6 +49,27 @@ AicPlugin
       Return ``True`` if the plugin is operational. Default implementation
       always returns ``True`` — override for real health checks.
 
+Secrets and Safe Errors
+-----------------------
+
+.. py:class:: ai_nn_controller.Secret
+
+   Wraps a secret string. ``str(secret)`` and ``repr(secret)`` are redacted;
+   call ``secret.reveal()`` only when supplying a credential to an external
+   client.
+
+.. py:method:: ai_nn_controller.Secret.from_env(name, required=True)
+
+   Resolves a secret from ``name`` or, alternatively, ``name_FILE``. The file
+   form supports Docker and Kubernetes secret mounts. Supplying both variables
+   raises ``ValueError``. With ``required=False``, a missing secret returns
+   ``None``.
+
+.. py:function:: ai_nn_controller.plugin_framework.format_http_error(status_code, reason, url)
+
+   Produces a concise HTTP error summary with the status, reason, and URL path;
+   response bodies, hosts, and query strings are omitted.
+
 Typed Plugin Mixins
 --------------------
 
@@ -193,22 +214,24 @@ applications (see :doc:`plugins`).
 
 .. py:function:: ai_nn_controller.plugin_framework.load_plugin_entrypoints(group="ai_nn_controller.plugin_init")
 
-   Discover and execute every hook registered under ``group``. Idempotent —
-   safe to call more than once; only runs once per process. Called by
-   ``AicController.__init__`` before ``load_app_entrypoints()`` so that
-   ``required_plugins`` can be validated before any app starts.
+   Discover and load every direct class target registered under ``group``.
+   Idempotent after a successful discovery pass; invalid installed bundles fail
+   startup rather than being skipped. Called by ``AicController.__init__``
+   before ``load_app_entrypoints()`` so that ``required_plugins`` can be
+   validated before any app starts.
 
-.. py:function:: ai_nn_controller.plugin_framework.bootstrap_plugin_bundle(ep=None)
-
-   The default entry-point hook used by plugin packages. Parses the
-   entry-point name as ``"bundle_name:plugin_module"`` (``plugin_module``
-   defaults to ``"aic_plugin"``) and imports that module, which triggers the
-   ``@aic_plugin`` decorator to run and register the plugin class.
-
-   A plugin package declares this in its ``pyproject.toml``::
+   Each plugin package declares a direct class target in its ``pyproject.toml``::
 
        [project.entry-points."ai_nn_controller.plugin_init"]
-       "my_plugin:aic_plugin" = "ai_nn_controller.plugin_framework.entrypoints:bootstrap_plugin_bundle"
+       my_plugin = "my_plugin:MyPlugin"
+
+       [tool.setuptools]
+       py-modules = ["my_plugin"]
+
+   The entry-point name is an opaque bundle name. The target must be an
+   ``AicPlugin`` subclass registered by ``@aic_plugin`` during import; otherwise
+   startup fails with an actionable error. Legacy colon-form entry-point names
+   are not supported.
 
 Validation
 ----------

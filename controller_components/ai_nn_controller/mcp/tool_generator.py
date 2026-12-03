@@ -48,6 +48,8 @@ class MCPToolGenerator:
         # Generate control tools from control_functions
         control_tools = cls._generate_control_tools(app_name, app_class, manager_class)
         tools.extend(control_tools)
+        if control_tools:
+            tools.extend(cls._generate_command_result_tools(app_name, manager_class))
 
         # Generate measurement tool if app has read_measurements
         if hasattr(app_class, 'read_measurements') and app_class.read_measurements:
@@ -62,6 +64,21 @@ class MCPToolGenerator:
         agent_tools = cls._generate_agent_tools(app_name, app_class, manager_class)
         tools.extend(agent_tools)
 
+        if getattr(app_class, "_has_background_jobs", False):
+            tools.append(MCPTool(
+                name=f"{app_name}_get_job",
+                description=f"Get a background job for {app_name}",
+                input_schema={
+                    "type": "object",
+                    "properties": {"job_id": {"type": "string"}},
+                    "required": ["job_id"],
+                    "additionalProperties": False,
+                },
+                handler=cls._create_job_handler(app_name, manager_class),
+                app_name=app_name,
+                tool_type="job",
+            ))
+
         # Register app
         MCPToolRegistry.register_app(app_name)
 
@@ -70,6 +87,44 @@ class MCPToolGenerator:
             MCPToolRegistry.register_tool(tool)
 
         return tools
+
+    @classmethod
+    def _create_job_handler(cls, app_name: str, manager_class: Type) -> Callable:
+        async def handler(arguments: Dict[str, Any]) -> Dict[str, Any]:
+            job = manager_class.get_job(app_name, arguments["job_id"])
+            return job if job is not None else {"error": "Job not found"}
+
+        return handler
+
+    @classmethod
+    def _generate_command_result_tools(cls, app_name, manager_class):
+        return [
+            MCPTool(
+                name=f"{app_name}_get_command_result",
+                description=f"Get a command receipt for {app_name}",
+                input_schema={"type": "object", "properties": {"receipt_id": {"type": "string"}}, "required": ["receipt_id"]},
+                handler=cls._create_command_result_handler(app_name, manager_class), app_name=app_name, tool_type="command_result",
+            ),
+            MCPTool(
+                name=f"{app_name}_list_command_results",
+                description=f"List recent command receipts for {app_name}",
+                input_schema={"type": "object", "properties": {"status": {"type": "string"}, "limit": {"type": "integer"}}},
+                handler=cls._create_command_results_handler(app_name, manager_class), app_name=app_name, tool_type="command_result",
+            ),
+        ]
+
+    @classmethod
+    def _create_command_result_handler(cls, app_name, manager_class):
+        async def handler(arguments):
+            receipt = manager_class.get_command_receipt(arguments["receipt_id"])
+            return receipt if receipt and receipt.get("app_name") == app_name else {"error": "Command receipt not found"}
+        return handler
+
+    @classmethod
+    def _create_command_results_handler(cls, app_name, manager_class):
+        async def handler(arguments):
+            return {"receipts": manager_class.list_command_receipts(arguments.get("status"), arguments.get("limit", 100), app_name)}
+        return handler
 
     @classmethod
     def _generate_control_tools(

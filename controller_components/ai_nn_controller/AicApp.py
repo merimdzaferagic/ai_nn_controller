@@ -79,6 +79,8 @@ class AicApp:
     control_loop_update_time = 1
     read_measurements = {}
     control_functions = {}
+    # Opt in only when the app consumes asynchronous command receipts.
+    command_acknowledgments = False
 
     # Declare plugin dependencies by name.  The controller validates that every
     # listed plugin is registered at startup and injects live references into
@@ -143,4 +145,19 @@ class AicApp:
             - Call ``cls.add_command()`` to queue commands for sending.
             - This method runs in a separate thread for each application.
         """
+        pass
+
+    @classmethod
+    def on_command_result(cls, result):
+        """Receive an ACK, NACK, or timeout in this app's control-loop thread.
+
+        ``result`` is a :class:`~ai_nn_controller.command_results.CommandResult`;
+        ``result["field"]`` reads the full command receipt.  Defining this
+        method on an app class opts that app in to command acknowledgments.
+        """
+        pass
+
+    @classmethod
+    def on_job_completed(cls, job):
+        """Override to receive a completed background job in the control loop."""
         pass

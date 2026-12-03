@@ -18,14 +18,26 @@ The create_app() function is called by AicController when with_api=True.
 
 import threading
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+import re
+import uuid
+
+from fastapi import FastAPI, Request
 from .managers.AicManager import AicManager
 from .mcp.fastapi_integration import create_mcp_router
 from .mcp.tool_registry import MCPToolRegistry
+from .observability import GLOBAL_METRICS, bind_context, safe_exception, structured_log
 from .config import vprint
 
 # Global controller reference (set by create_app)
 _controller = None
+_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def _correlation_id(value):
+    """Accept bounded printable IDs and replace everything else."""
+    if value and _CORRELATION_ID_RE.fullmatch(value):
+        return value
+    return str(uuid.uuid4())
 
 
 def create_app(controller=None):
@@ -54,9 +66,7 @@ def create_app(controller=None):
                 try:
                     _controller._run_controller_only()
                 except Exception as e:
-                    vprint(f"[Background Error] Controller error: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    structured_log("controller_background_failed", level="ERROR", exception=safe_exception(e))
 
             threading.Thread(target=run_controller, daemon=True).start()
         else:
@@ -67,9 +77,7 @@ def create_app(controller=None):
                     _controller = AicController()
                     _controller._run_controller_only()
                 except Exception as e:
-                    vprint(f"[Background Error] Failed to initialize controller: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    structured_log("controller_initialization_failed", level="ERROR", exception=safe_exception(e))
 
             threading.Thread(target=initialize_controller, daemon=True).start()
 
@@ -82,7 +90,7 @@ def create_app(controller=None):
                 _controller.shutdown()
                 vprint("[FastAPI] Controller shut down successfully.")
             except Exception as e:
-                vprint(f"[Shutdown Error] {e}")
+                structured_log("controller_shutdown_failed", level="ERROR", exception=safe_exception(e))
 
     # Create FastAPI app
     app = FastAPI(
@@ -91,6 +99,14 @@ def create_app(controller=None):
         version="1.0.0",
         lifespan=lifespan,
     )
+
+    @app.middleware("http")
+    async def correlation_context(request: Request, call_next):
+        correlation_id = _correlation_id(request.headers.get("X-Correlation-ID"))
+        with bind_context(correlation_id=correlation_id):
+            response = await call_next(request)
+        response.headers["X-Correlation-ID"] = correlation_id
+        return response
 
     # Register app-specific routers
     vprint("[FastAPI] Registering app routers...")
@@ -120,6 +136,7 @@ def create_app(controller=None):
             "endpoints": {
                 "apps": "/apps - List all registered applications",
                 "health": "/health - Health check endpoint",
+                "metrics": "/metrics - Process-local observability metrics",
                 "mcp": "/mcp - MCP (Model Context Protocol) endpoints for AI agents",
                 "mcp_tools": "/mcp/tools - List available MCP tools",
                 "docs": "/docs - Swagger UI documentation",
@@ -135,6 +152,11 @@ def create_app(controller=None):
             "controller_initialized": _controller is not None,
             "registered_apps": list(AicManager.aic_apps.keys())
         }
+
+    @app.get("/metrics")
+    def metrics(name: str = None, app: str = None, plugin: str = None):
+        """Read metrics with optional exact-match filters."""
+        return GLOBAL_METRICS.snapshot(name=name, app=app, plugin=plugin)
 
     @app.get("/apps")
     def list_apps():

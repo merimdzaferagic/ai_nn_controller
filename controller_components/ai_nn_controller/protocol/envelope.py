@@ -25,6 +25,7 @@ class MessageEnvelope:
     correlation_id: str = ""
     lineage_id: str = ""
     idempotency_key: str = ""
+    ack_requested: bool = False
     ts: float = 0.0
     payload: Dict[str, Any] = None
 

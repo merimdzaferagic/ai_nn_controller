@@ -198,6 +198,15 @@ The following environment variables are recognised at runtime:
    * - ``AIC_ARBITRATION_STRATEGY``
      - ``last_write_wins``
      - Arbitrator strategy: ``last_write_wins`` or ``min_gap``
+   * - ``AIC_COMMAND_ACK_TIMEOUT_SECONDS``
+     - ``5``
+     - Default time before a tracked command receipt becomes ``timed_out``; an app can override it with ``command_ack_timeout_seconds``
+   * - ``AIC_MAX_COMMAND_RECEIPTS``
+     - ``1000``
+     - Maximum command receipts retained in controller memory
+   * - ``AIC_COMMAND_RECEIPT_TTL_SECONDS``
+     - ``3600``
+     - Retention time for terminal command receipts
    * - ``NODE_MAX_PENDING_COMMANDS``
      - ``200``
      - Max pending commands + idempotency cache size on node side

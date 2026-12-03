@@ -7,76 +7,58 @@ control application, and wire the two together in Docker.
 The Plugin
 ----------
 
-``plugins/console_plugin/aic_plugin.py`` is the repository's reference
-plugin implementation — it has no external dependencies and simply prints
-structured messages to stdout, which makes it useful both as documentation
+``plugins/console_plugin/console_plugin.py`` is the repository's reference
+plugin implementation — it has no external dependencies and emits through the
+framework logger, which makes it useful both as documentation
 and as a smoke test for the plugin loading mechanism.
 
 .. code-block:: python
 
    """
-   ConsolePlugin — a dummy plugin that prints to stdout.
+   ConsolePlugin — a small structured-event plugin.
 
    This is the reference implementation showing the minimum required structure
-   for an ai_nn_controller plugin. Real plugins would replace the print calls
+   for an ai_nn_controller plugin. Real plugins would replace emit()
    with SDK calls to InfluxDB, MLflow, Prometheus, etc.
    """
-
-   import datetime
 
    from ai_nn_controller.plugin_framework import AicPlugin, aic_plugin
 
 
    @aic_plugin(name="ConsolePlugin", plugin_type="generic")
    class ConsolePlugin(AicPlugin):
-       """Prints structured messages to stdout. No external dependencies."""
-
-       _prefix: str = "[ConsolePlugin]"
+       """Emits structured messages. No external dependencies."""
 
        @classmethod
        def connect(cls) -> None:
-           cls._print("INFO", "connected")
+           cls.obs.log.info("plugin_connected")
 
        @classmethod
        def disconnect(cls) -> None:
-           cls._print("INFO", "disconnected")
+           cls.obs.log.info("plugin_disconnected")
 
        @classmethod
        def is_healthy(cls) -> bool:
            return True
 
        @classmethod
-       def log(cls, message: str, level: str = "INFO") -> None:
-           """Print a free-form message."""
-           cls._print(level, message)
-
-       @classmethod
-       def log_measurement(cls, node_id: int, data: dict) -> None:
-           """Print the latest measurement snapshot for a node."""
-           cls._print("DATA", f"node={node_id} {data}")
-
-       @classmethod
-       def log_command(cls, command: str, payload: dict) -> None:
-           """Print a command that is about to be (or was) sent."""
-           cls._print("CMD", f"{command} payload={payload}")
-
-       @classmethod
-       def log_event(cls, event: str, **kwargs) -> None:
-           """Print a named event with arbitrary keyword metadata."""
-           extras = " ".join(f"{k}={v}" for k, v in kwargs.items())
-           cls._print("EVENT", f"{event} {extras}".strip())
-
-       @classmethod
-       def _print(cls, level: str, message: str) -> None:
-           ts = datetime.datetime.now().isoformat(timespec="seconds")
-           print(f"{ts} {cls._prefix} [{level}] {message}")
+       def emit(cls, event: str, level: str = "INFO", **fields) -> None:
+           """Emit one structured event using the plugin's bound identity."""
+           method = {
+               "DEBUG": cls.obs.log.debug,
+               "INFO": cls.obs.log.info,
+               "WARN": cls.obs.log.warning,
+               "WARNING": cls.obs.log.warning,
+               "ERROR": cls.obs.log.error,
+           }.get(str(level).upper(), cls.obs.log.info)
+           method(event, **fields)
 
 Its entry point is declared in ``plugins/console_plugin/pyproject.toml``:
 
 .. code-block:: toml
 
    [project.entry-points."ai_nn_controller.plugin_init"]
-   "console_plugin:aic_plugin" = "ai_nn_controller.plugin_framework.entrypoints:bootstrap_plugin_bundle"
+   console_plugin = "console_plugin:ConsolePlugin"
 
 The App That Uses It
 ----------------------
@@ -84,7 +66,7 @@ The App That Uses It
 .. code-block:: python
 
    """
-   plugin_demo.py - A control application that depends on ConsolePlugin
+   aic_app.py - A control application that depends on ConsolePlugin
    """
 
    from ai_nn_controller.decorators.aic_app import aic_app
@@ -110,12 +92,12 @@ The App That Uses It
        def process(cls, measurements):
            console = cls.plugins["ConsolePlugin"]
 
-           latest = measurements.get(3, [{}])[-1]
+           latest = (measurements.get(3) or [{}])[-1]
            if not latest:
                return
 
-           console.log_measurement(3, latest)
-           console.log_event("process_tick", app="PluginDemo")
+           with cls.obs.observe("publish_measurement", node_id=3):
+               console.emit("measurement_received", node_id=3, data=latest)
 
    if __name__ == "__main__":
        AicController(with_api=True, api_port=8000, verbose=True).run()
@@ -146,19 +128,50 @@ the framework, then the plugin, then the app itself:
    COPY plugins/console_plugin/ /tmp/console_plugin/
    RUN pip install --no-cache-dir /tmp/console_plugin
 
-   # 3. App
+   # 3. App (the script's decorator registers it at startup)
    WORKDIR /app
    COPY control_applications/plugin_demo/ ./
-   RUN pip install --no-cache-dir .
 
    CMD ["python3", "aic_app.py", "--verbose"]
 
-The real ``control_applications/control_application_v2_example`` ships
-exactly this pattern today — its ``NetworkApp1`` declares
-``required_plugins = ["ConsolePlugin"]``, and the repo-root
-``docker-compose.yml`` installs the framework, then
-``plugins/console_plugin/``, then the app, in that order, inside the
-``aic_server`` service.
+The shipped ``control_applications/control_application_v2_example`` uses
+``cls.obs`` directly and has no ConsolePlugin dependency. Built-in logging
+does not need a separately installed plugin. ConsolePlugin remains an explicit
+teaching example for packaging, discovery, dependency injection, and lifecycle;
+the ``PluginDemo`` above shows that pattern. Save the app code as
+``control_applications/plugin_demo/aic_app.py`` and the Dockerfile above as
+``control_applications/plugin_demo/Dockerfile``. Add ``aic_app.conf`` in the
+same directory:
+
+.. code-block:: ini
+
+   ip_address = aic_register
+   register_port = 5558
+
+Save this Compose override as
+``control_applications/plugin_demo/docker-compose.yml``. Paths below are
+relative to the repository-root Compose file, which is passed first:
+
+.. code-block:: yaml
+
+   services:
+     plugin_demo:
+       build:
+         context: ./
+         dockerfile: control_applications/plugin_demo/Dockerfile
+       ports:
+         - "8000:8000"
+       networks:
+         - aic_network
+       depends_on:
+         - aic_register
+         - node_msg_broker
+         - amp1_node
+       command: sh -c "sleep 25 && python3 aic_app.py"
+
+Use an available host port if another app already occupies 8000. See
+:doc:`../user_guide/developing_apps` for packaging a reusable app and
+:doc:`../user_guide/observability` for ordinary app diagnostics.
 
 Running the Example
 ---------------------
@@ -169,12 +182,17 @@ Running the Example
 
       docker compose up -d redis aic_register node_msg_broker amp1_node
 
-2. Run the application locally (with the framework and ``console-plugin``
-   both installed in your environment):
+2. Build and start the app on the same Docker network as the infrastructure:
 
    .. code-block:: bash
 
-      python plugin_demo.py --verbose
+      docker compose -f docker-compose.yml \
+        -f control_applications/plugin_demo/docker-compose.yml up -d --build plugin_demo
+
+   The stock register advertises the Docker hostname ``node_msg_broker``;
+   these settings therefore assume a container on that network. Running the
+   script on the host requires a host-reachable register and advertised broker
+   address, with command and result ports exposed as well.
 
 3. Start the app via the API:
 
@@ -187,13 +205,13 @@ Running the Example
 Expected Output
 -----------------
 
-.. code-block:: text
+The ConsolePlugin writes JSON records to stdout. For example:
 
-   2026-07-08T12:00:00 [ConsolePlugin] [INFO] connected
-   2026-07-08T12:00:02 [ConsolePlugin] [DATA] node=3 {'amp1_target_gain': 20.5, 'amp1_gain_tilt': 1.2}
-   2026-07-08T12:00:02 [ConsolePlugin] [EVENT] process_tick app=PluginDemo
-   2026-07-08T12:00:04 [ConsolePlugin] [DATA] node=3 {'amp1_target_gain': 21.1, 'amp1_gain_tilt': 0.8}
-   2026-07-08T12:00:04 [ConsolePlugin] [EVENT] process_tick app=PluginDemo
+.. code-block:: json
+
+   {"component":"plugin","event":"measurement_received","level":"INFO","node_id":3,"plugin":"ConsolePlugin","data":{"amp1_target_gain":20.5},"ts":1783512000.0}
+
+The timestamp and measurement values depend on the run.
 
 Key Concepts Demonstrated
 ----------------------------
@@ -210,4 +228,4 @@ Next Steps
 - :doc:`../user_guide/developing_plugins` — full guide to writing your own plugin
 - :doc:`../api/plugin_framework` — API reference for ``AicPlugin``, ``PluginManager``, entry points
 - :doc:`../api/plugins` — capability-discovery registry
-- :doc:`conflict_mitigation` — the real shipped example app that combines this plugin pattern with multi-app conflict arbitration
+- :doc:`conflict_mitigation` — the shipped multi-app conflict example, which uses built-in observability

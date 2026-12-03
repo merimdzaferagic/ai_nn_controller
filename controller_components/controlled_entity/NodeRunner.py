@@ -16,6 +16,7 @@ import zmq
 
 from . import messages
 from .config import NodeConfig, vprint
+from .CommandOutcome import CommandOutcome
 from .decorators.node import get_registered_node
 from .parse_config import parse_config
 
@@ -34,13 +35,15 @@ class NodeRunner:
         self.node = node_cls()
         self.node.config = self.config
 
-        self.max_pending_commands = int(os.getenv("NODE_MAX_PENDING_COMMANDS", "200"))
+        self.max_pending_commands = max(1, int(os.getenv("NODE_MAX_PENDING_COMMANDS", "200")))
         self.seen_idempotency = OrderedDict()
+        self.idempotency_lock = threading.Lock()
         self.stop_event = threading.Event()
 
         self.databus_ip = None
         self.send_pm_port = None
         self.command_port = None
+        self.command_result_port = None
         self.context = zmq.Context()
         self.alive_interval = 2
 
@@ -87,6 +90,7 @@ class NodeRunner:
         self.databus_ip = response.get("databus_ip")
         self.send_pm_port = response.get("send_pm_port")
         self.command_port = response.get("recv_command_port")
+        self.command_result_port = response.get("send_command_result_port")
 
     def _register_ctrls(self):
         if not self.node.available_controls:
@@ -99,6 +103,7 @@ class NodeRunner:
             "version": "1.0.0",
             "compatibility": {"min": "1.0.0", "max": "2.x"},
             "controls": self.node.available_controls,
+            "command_acknowledgments": bool(getattr(self.node, "command_acknowledgments", False)),
         }
         self._send_msg(msg)
         response = self._read_msg()
@@ -117,6 +122,24 @@ class NodeRunner:
         self.command_subscriber.setsockopt(zmq.RCVHWM, self.max_pending_commands)
         self.command_subscriber.connect(f"tcp://{self.databus_ip}:{self.command_port}")
         self.command_subscriber.setsockopt_string(zmq.SUBSCRIBE, str(self.node_id))
+
+        if getattr(self.node, "command_acknowledgments", False) and self.command_result_port:
+            self.command_result_pusher = self.context.socket(zmq.PUSH)
+            self.command_result_pusher.setsockopt(zmq.SNDHWM, self.max_pending_commands)
+            self.command_result_pusher.connect(f"tcp://{self.databus_ip}:{self.command_result_port}")
+
+    def _publish_command_result(self, envelope, outcome):
+        if not getattr(self, "command_result_pusher", None):
+            return
+        result = {
+            "schema": "urn:ai-nnc:envelope:1", "version": "1.0",
+            "message_type": "command_result", "source": str(self.node_id),
+            "target": "aic_controller", "correlation_id": envelope.get("correlation_id", ""),
+            "lineage_id": envelope.get("lineage_id", ""),
+            "idempotency_key": envelope.get("idempotency_key", ""), "ts": time.time(),
+            "payload": outcome,
+        }
+        self.command_result_pusher.send_string(f"{self.node_id};{json.dumps(result)}")
 
     def _send_alive(self):
         msg = messages.alive.copy()
@@ -140,6 +163,33 @@ class NodeRunner:
             "payload": measurements,
         })
 
+    def _reserve_idempotency_key(self, key, envelope):
+        """Reserve *key* before execution and return a cached outcome if available."""
+        with self.idempotency_lock:
+            entry = self.seen_idempotency.get(key)
+            if entry is None:
+                self.seen_idempotency[key] = {"outcome": None, "waiting_envelopes": []}
+                return True, None
+
+            if entry["outcome"] is None and envelope.get("ack_requested"):
+                entry["waiting_envelopes"].append(envelope)
+            return False, entry["outcome"]
+
+    def _complete_idempotency_key(self, key, outcome):
+        """Store an outcome and return duplicate ACK requests awaiting it."""
+        with self.idempotency_lock:
+            entry = self.seen_idempotency[key]
+            entry["outcome"] = outcome
+            waiting_envelopes = entry["waiting_envelopes"]
+            entry["waiting_envelopes"] = []
+
+            while len(self.seen_idempotency) > self.max_pending_commands:
+                oldest_key, oldest = next(iter(self.seen_idempotency.items()))
+                if oldest["outcome"] is None:
+                    break
+                self.seen_idempotency.pop(oldest_key)
+            return waiting_envelopes
+
     def _measurement_loop(self):
         while not self.stop_event.is_set():
             try:
@@ -160,16 +210,34 @@ class NodeRunner:
                 if len(parts) != 2:
                     continue
                 payload = json.loads(parts[1])
-                if isinstance(payload, dict) and payload.get("schema") == "urn:ai-nnc:envelope:1":
-                    idem = payload.get("idempotency_key")
-                    if idem and idem in self.seen_idempotency:
-                        continue
+                envelope = payload if isinstance(payload, dict) and payload.get("schema") == "urn:ai-nnc:envelope:1" else None
+                if envelope:
+                    idem = envelope.get("idempotency_key")
                     if idem:
-                        self.seen_idempotency[idem] = None
-                        if len(self.seen_idempotency) > self.max_pending_commands:
-                            self.seen_idempotency.popitem(last=False)
-                    payload = payload.get("payload", {})
-                self.node.handle_command(payload)
+                        reserved, cached = self._reserve_idempotency_key(idem, envelope)
+                        if not reserved:
+                            if envelope.get("ack_requested") and cached:
+                                self._publish_command_result(envelope, cached)
+                            continue
+                    payload = envelope.get("payload", {})
+                try:
+                    result = self.node.handle_command(payload)
+                    if isinstance(result, CommandOutcome):
+                        outcome = {"status": "acknowledged" if result.success else "nacked",
+                                   "reason": result.reason, "details": result.details}
+                    elif result is True:
+                        outcome = {"status": "acknowledged", "reason": None, "details": {}}
+                    else:
+                        outcome = {"status": "nacked", "reason": "Command handler returned failure", "details": {}}
+                except Exception as exc:
+                    print(f"[COMMAND] Handler failed: {exc}")
+                    outcome = {"status": "nacked", "reason": f"Handler raised {type(exc).__name__}", "details": {}}
+                if envelope and idem:
+                    waiting_envelopes = self._complete_idempotency_key(idem, outcome)
+                if envelope and envelope.get("ack_requested"):
+                    self._publish_command_result(envelope, outcome)
+                for waiting_envelope in waiting_envelopes if envelope and idem else []:
+                    self._publish_command_result(waiting_envelope, outcome)
             except Exception as e:
                 if not self.stop_event.is_set():
                     print(f"[COMMAND] Error: {e}")
@@ -177,7 +245,7 @@ class NodeRunner:
     def shutdown(self):
         self.stop_event.set()
         try:
-            for attr in ["registration_handle", "measurement_pusher", "command_subscriber"]:
+            for attr in ["registration_handle", "measurement_pusher", "command_subscriber", "command_result_pusher"]:
                 sock = getattr(self, attr, None)
                 if sock is not None:
                     sock.close(0)

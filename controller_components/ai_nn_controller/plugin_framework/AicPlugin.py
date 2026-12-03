@@ -17,7 +17,7 @@ Control applications declare which plugins they need via:
 
         @classmethod
         def process(cls, measurements):
-            cls.plugins["ConsolePlugin"].log("tick")
+            cls.plugins["ConsolePlugin"].emit("process_tick")
 
 Plugins are deployed as independent Python packages and discovered at controller
 startup via the ai_nn_controller.plugin_init entry-point group.
@@ -29,6 +29,9 @@ class AicPlugin:
 
     plugin_type: str = "generic"
     u_name: str = ""
+
+    # Bound by @aic_plugin as cls.obs: cls.obs.log, cls.obs.metrics, and
+    # cls.obs.observe(operation).
 
     @classmethod
     def connect(cls) -> None:

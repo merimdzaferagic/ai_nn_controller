@@ -11,6 +11,7 @@ import time
 
 @node(name="ROADM3")
 class ROADM3Node(ControlledEntity):
+    command_acknowledgments = True
     available_measurements = [
         "session_id",
         "roadm3_preamp_target_gain",

@@ -25,6 +25,8 @@ class RegisterAicApp:
         self.databus_ip = ""
         self.send_port = ""
         self.rcv_port = ""
+        self.command_result_port = ""
+        self.node_capabilities = {}
 
         # connect to the databus pub and sub sockets
         self.connect()
@@ -40,7 +42,9 @@ class RegisterAicApp:
         return {
             'databus_ip': self.databus_ip,
             'listen_port': self.rcv_port,
-            'command_port': self.send_port
+            'command_port': self.send_port,
+            'command_result_port': self.command_result_port,
+            'node_capabilities': self.node_capabilities,
         }
 
     def connect(self):
@@ -69,6 +73,7 @@ class RegisterAicApp:
         vprint(reg_response)
         if reg_response["msg_type"] == "err_msg":
             raise RuntimeError("aic_app was not able to register with the near-RT RIC \n Error msg: %s " % reg_response["msg_content"])
+        self.node_capabilities = {int(k): v for k, v in reg_response.get("node_capabilities", {}).items()}
 
         pm_ctrl_req = messages.pm_ctrl_req.copy()
         pm_ctrl_req["node_id"] = aic_app.aic_app_id
@@ -100,3 +105,4 @@ class RegisterAicApp:
         self.databus_ip = pm_ctrl_response["databus_ip"]
         self.send_port = pm_ctrl_response["ai_app_send_command_port"]
         self.rcv_port = pm_ctrl_response["ai_app_listen_port"]
+        self.command_result_port = pm_ctrl_response.get("ai_app_command_result_port", "")

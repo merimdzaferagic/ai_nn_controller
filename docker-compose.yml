@@ -60,6 +60,8 @@ services:
       - "5554:5554"
       - "5555:5555"
       - "5557:5557"
+      - "5564:5564"
+      - "5565:5565"
     environment:
       - PYTHONUNBUFFERED=1
 
@@ -199,7 +201,6 @@ services:
     volumes:
       - ./control_applications/control_application_v2_example/:/app
       - ./controller_components/ai_nn_controller/:/ai_nn_controller
-      - ./plugins/console_plugin/:/console_plugin
     ports:
       - "8000:8000"  # Expose FastAPI on port 8000
     networks:
@@ -209,7 +210,6 @@ services:
     command: >
       sh -c "sleep 25
       && pip install --no-cache-dir /ai_nn_controller
-      && pip install --no-cache-dir /console_plugin
       && pip install --no-cache-dir /app
       && python3 aic_app.py --verbose"
 

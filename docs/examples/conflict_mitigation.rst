@@ -12,10 +12,11 @@ The pattern uses three apps defined in the same ``aic_app.py`` file:
 
 - **NetworkApp1** and **NetworkApp2** call ``cls.add_command()`` normally. Each app has its
   own ``send_commands`` deque (initialised by the ``@aic_app`` decorator).
-- **ConflictMitigator** runs in the same process cycle. It reaches into the other apps'
-  ``send_commands`` deques via ``AicManager.aic_apps``, drains them before the controller
-  dispatches them, detects conflicts, and re-queues only the winning command via its own
-  ``cls.add_command()``.
+- **ConflictMitigator** runs in its own control-loop thread. It reaches into the
+  other apps' ``send_commands`` deques via ``AicManager.aic_apps`` and re-queues
+  winners from any commands it captures. Each managed app can dispatch its own
+  commands before the mitigator sees them, so this pattern does not guarantee
+  priority arbitration across apps.
 
 .. note::
 
@@ -23,9 +24,7 @@ The pattern uses three apps defined in the same ``aic_app.py`` file:
    ``control_applications/control_application_v2_example/aic_app.py`` as
    ``NetworkApp1``, ``NetworkApp2``, and ``ConflictMitigatorApp``. The doc below shows a
    simplified two-app teaching version; the real ``NetworkApp1`` additionally declares
-   ``required_plugins = ["ConsolePlugin"]`` (see :doc:`plugin_example` and
-   :doc:`../user_guide/developing_plugins`) and an ``@agent_controlled`` operation
-   (``optimize_gain``), both omitted here for clarity.
+   an ``@agent_controlled`` operation (``optimize_gain``), omitted here for clarity.
 
 .. code-block:: text
 
@@ -59,8 +58,8 @@ the framework. Commands written to the global dict bypassed ``CommandArbitrator`
 any framework-level safety enforcement.
 
 The ``AicManager``-based pattern keeps all commands inside the framework pipeline.
-Apps call ``cls.add_command()`` as normal; the ConflictMitigator intercepts at the
-deque level, before ``AicController.process_commands()`` picks them up. The winning
+Apps call ``cls.add_command()`` as normal; the ConflictMitigator attempts to capture
+commands at the deque level before their app dispatches them. A captured winning
 command goes back through ``add_command()`` and is dispatched by the controller in
 the usual way.
 
@@ -254,20 +253,27 @@ interleave safely without a lock.
 **No controller changes**: The entire pattern lives inside ``aic_app.py``. No
 ``AicController`` or ``AicManager`` code needs modification.
 
-**Ordering guarantee**: The ConflictMitigator must be registered *after* the apps it
-manages so that the controller runs it in the same or subsequent cycle. All three apps
-share the same ``control_loop_update_time``, so the mitigator runs while the managed
-apps' commands are still in their deques.
+**Scheduling**: Apps run in independent threads. Registration order, ``aic_app_id``,
+and equal ``control_loop_update_time`` values do not create a shared cycle or an
+ordering guarantee. Individual deque operations do not make draining and dispatch
+atomic. The output above illustrates commands captured together, not a guaranteed
+outcome on every run.
 
 **Framework arbitration still applies**: The re-queued command passes through
 ``AicController.process_commands()`` and therefore through ``SafetyPolicyEngine`` and
 ``CommandArbitrator`` as normal. The ConflictMitigator adds an app-level policy layer
 on top of, not instead of, the framework's built-in mechanisms.
 
+**Dispatch identity**: Captured commands are sent as ``ConflictMitigator`` commands.
+The controller uses its validators, observability identity, and command-result opt-in;
+the originating app's validators and result callback do not follow the tuple.
+The shipped mitigator has neither a validator nor a result hook. See
+:doc:`../user_guide/developing_apps` for acknowledgment attribution.
+
 **Matches the shipped example**: as noted above, this is the live pattern used in
 ``control_applications/control_application_v2_example/aic_app.py`` — the real
-``NetworkApp1``/``NetworkApp2``/``ConflictMitigatorApp`` trio, plus a plugin dependency
-and an agent-controlled operation not shown in this simplified walkthrough.
+``NetworkApp1``/``NetworkApp2``/``ConflictMitigatorApp`` trio, plus built-in observability,
+a command-result hook, and an agent-controlled operation omitted from this walkthrough.
 
 Alternative Resolution Strategies
 ----------------------------------
@@ -277,7 +283,7 @@ Alternative Resolution Strategies
 .. code-block:: python
 
    # Inside process(), after draining pending:
-   node_data = measurements.get(8, [{}])[-1]
+   node_data = (measurements.get(8) or [{}])[-1]
    current_gain = node_data.get("preamp_gain", 15.0)
 
    # Pick the command whose target is closest to current_gain

@@ -208,3 +208,21 @@ class AicManager:
         if cls.controller_instance is None:
             raise RuntimeError("AicController not initialized")
         return cls.controller_instance.send_manual_control(app_name, node_id, command)
+
+    @classmethod
+    def get_command_receipt(cls, receipt_id: str):
+        if cls.controller_instance is None:
+            raise RuntimeError("AicController not initialized")
+        return cls.controller_instance.get_command_receipt(receipt_id)
+
+    @classmethod
+    def list_command_receipts(cls, status=None, limit=100, app_name=None):
+        if cls.controller_instance is None:
+            raise RuntimeError("AicController not initialized")
+        return cls.controller_instance.list_command_receipts(status, limit, app_name)
+
+    @classmethod
+    def get_job(cls, app_name: str, job_id: str):
+        if cls.controller_instance is None:
+            raise RuntimeError("AicController not initialized")
+        return cls.controller_instance.get_job(app_name, job_id)

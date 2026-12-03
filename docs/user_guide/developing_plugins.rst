@@ -62,9 +62,9 @@ Every plugin subclasses ``AicPlugin`` and implements its lifecycle hooks:
    * - Method
      - Description
    * - ``connect()``
-     - **Optional but recommended.** Initialise the connection to the external service. Called once by ``AicController`` at startup, after all plugins and apps have loaded.
+     - **Optional but recommended.** Initialise the connection to the external service. Called by ``AicController`` at startup, after all plugins and apps have loaded.
    * - ``disconnect()``
-     - **Optional.** Release resources. Called at controller shutdown.
+     - **Optional.** Release resources. Called at controller shutdown or to roll back a failed startup.
    * - ``is_healthy()``
      - **Optional.** Return ``True``/``False``. Defaults to always ``True``.
 
@@ -119,6 +119,40 @@ The @aic_plugin Decorator
 - ``plugin_type`` is a free-form category string (``"storage"``,
   ``"model_registry"``, ``"monitoring"``, or ``"generic"``).
 
+Configuration and Secrets
+-------------------------
+
+Read ordinary external-service configuration with ``os.getenv``. For a
+credential, use ``Secret.from_env("NAME")``; its normal string and repr forms
+are redacted. Call ``.reveal()`` only where the value is handed to the external
+client.
+
+.. code-block:: python
+
+   import os
+   from ai_nn_controller import Secret
+
+   api_url = os.getenv("MY_PLUGIN_URL")
+   password = Secret.from_env("MY_PLUGIN_PASSWORD")
+   client = make_client(api_url, password=password.reveal())
+
+For Docker or Kubernetes secret mounts, set ``MY_PLUGIN_PASSWORD_FILE`` instead
+of ``MY_PLUGIN_PASSWORD``. The file is read as UTF-8 and a terminal newline is
+removed. Setting both forms is an error, so deployments cannot silently choose
+one credential over another.
+
+.. code-block:: yaml
+
+   environment:
+     MY_PLUGIN_PASSWORD_FILE: /run/secrets/my_plugin_password
+
+``Secret.from_env`` also accepts ``required=False`` for an optional credential.
+Never interpolate revealed values into exceptions or logs. Framework
+``structured_log`` redacts ``Secret`` values and conventional credential keys.
+Plugin ``last_error()`` implementations can use
+``format_http_error(status, reason, url)`` to retain an HTTP status, reason,
+and path without including the response body, host, or query string.
+
 Worked Reference: console_plugin
 -----------------------------------
 
@@ -127,58 +161,30 @@ implementation — a plugin with no external dependencies that prints
 structured messages to stdout instead of calling a real service. Use it as
 the template for a new plugin's file layout.
 
-``plugins/console_plugin/aic_plugin.py``:
+``plugins/console_plugin/console_plugin.py``:
 
 .. code-block:: python
-
-   import datetime
 
    from ai_nn_controller.plugin_framework import AicPlugin, aic_plugin
 
 
    @aic_plugin(name="ConsolePlugin", plugin_type="generic")
    class ConsolePlugin(AicPlugin):
-       """Prints structured messages to stdout. No external dependencies."""
-
-       _prefix: str = "[ConsolePlugin]"
-
        @classmethod
        def connect(cls) -> None:
-           cls._print("INFO", "connected")
+           cls.obs.log.info("plugin_connected")
 
        @classmethod
        def disconnect(cls) -> None:
-           cls._print("INFO", "disconnected")
+           cls.obs.log.info("plugin_disconnected")
 
        @classmethod
        def is_healthy(cls) -> bool:
            return True
 
        @classmethod
-       def log(cls, message: str, level: str = "INFO") -> None:
-           """Print a free-form message."""
-           cls._print(level, message)
-
-       @classmethod
-       def log_measurement(cls, node_id: int, data: dict) -> None:
-           """Print the latest measurement snapshot for a node."""
-           cls._print("DATA", f"node={node_id} {data}")
-
-       @classmethod
-       def log_command(cls, command: str, payload: dict) -> None:
-           """Print a command that is about to be (or was) sent."""
-           cls._print("CMD", f"{command} payload={payload}")
-
-       @classmethod
-       def log_event(cls, event: str, **kwargs) -> None:
-           """Print a named event with arbitrary keyword metadata."""
-           extras = " ".join(f"{k}={v}" for k, v in kwargs.items())
-           cls._print("EVENT", f"{event} {extras}".strip())
-
-       @classmethod
-       def _print(cls, level: str, message: str) -> None:
-           ts = datetime.datetime.now().isoformat(timespec="seconds")
-           print(f"{ts} {cls._prefix} [{level}] {message}")
+       def emit(cls, event: str, **fields) -> None:
+           cls.obs.log.info(event, **fields)
 
 Declaring the Entry Point
 ----------------------------
@@ -204,15 +210,16 @@ group — the same mechanism used to discover control applications
    dependencies = ["ai_nn_controller>=1.0.0"]
 
    [project.entry-points."ai_nn_controller.plugin_init"]
-   "console_plugin:aic_plugin" = "ai_nn_controller.plugin_framework.entrypoints:bootstrap_plugin_bundle"
+   console_plugin = "console_plugin:ConsolePlugin"
 
    [tool.setuptools]
-   py-modules = ["aic_plugin"]
+   py-modules = ["console_plugin"]
 
-The entry-point name (``"console_plugin:aic_plugin"``) is parsed as
-``"bundle_name:plugin_module"`` — ``bootstrap_plugin_bundle`` imports
-``plugin_module`` (default ``"aic_plugin"``), which triggers the
-``@aic_plugin`` decorator and registers the class with ``PluginManager``.
+The entry-point name (``"console_plugin"``) is an opaque bundle name. Its value
+identifies the plugin class inside the distribution's uniquely named module.
+Loading that class imports the module, which triggers the ``@aic_plugin``
+decorator and registers it with ``PluginManager``. Legacy colon-form names such
+as ``"console_plugin:aic_plugin"`` are rejected at startup.
 
 Declaring a Plugin Dependency in a Control App
 -------------------------------------------------
@@ -234,9 +241,9 @@ A control application declares which plugins it needs via
        @classmethod
        def process(cls, measurements):
            console = cls.plugins["ConsolePlugin"]
-           latest = measurements.get(3, [{}])[-1]
-           console.log_measurement(3, latest)
-           console.log_event("process_tick", app="MyApp")
+           latest = (measurements.get(3) or [{}])[-1]
+           console.emit("measurement_received", node_id=3, data=latest)
+           console.emit("process_tick", app="MyApp")
 
 If ``ConsolePlugin`` isn't installed (or wasn't loaded via an entry point),
 ``AicController`` raises ``RuntimeError`` at startup listing the missing
@@ -275,9 +282,9 @@ this order:
    COPY control_applications/my_app/ ./
    CMD ["python3", "aic_app.py"]
 
-In ``docker-compose.yml``, mount the plugin source alongside the framework
-and app so it can be installed at container start (matching the pattern used
-for the framework itself):
+The repository's existing development stack mounts sources and installs them
+at container start. For a repeatable image, install at build time as above.
+For example, a development Compose service can use:
 
 .. code-block:: yaml
 
@@ -304,11 +311,12 @@ is a separate service.
 Best Practices
 ---------------
 
-1. **Keep ``connect()`` idempotent**: it may run once at controller startup; don't assume it's the only time it runs.
-2. **Fail loudly on missing config**: if a plugin needs credentials or a URL, raise a clear error from ``connect()`` rather than silently degrading.
-3. **Use a typed mixin when one fits**: ``StoragePlugin``/``ModelRegistryPlugin``/``MonitoringPlugin`` give consumers a predictable API.
-4. **One plugin, one external system**: don't bundle unrelated integrations into a single plugin class.
-5. **Version your plugin package**: plugins are installed as independent packages (e.g. ``console-plugin>=0.1.0``) with their own version history.
+1. **Keep ``connect()`` idempotent**: a fresh controller may reconnect the same class after an earlier startup was rolled back.
+2. **Make ``disconnect()`` safe after partial setup**: when any plugin fails to connect, the controller disconnects that plugin and every plugin connected before it in reverse order.
+3. **Fail loudly on missing config**: if a plugin needs credentials or a URL, raise a clear error from ``connect()`` rather than silently degrading.
+4. **Use a typed mixin when one fits**: ``StoragePlugin``/``ModelRegistryPlugin``/``MonitoringPlugin`` give consumers a predictable API.
+5. **One plugin, one external system**: don't bundle unrelated integrations into a single plugin class.
+6. **Version your plugin package**: plugins are installed as independent packages (e.g. ``console-plugin>=0.1.0``) with their own version history.
 
 Next Steps
 -----------
