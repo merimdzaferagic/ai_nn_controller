@@ -513,7 +513,9 @@ class AicController:
 
     def __set_topics(self):
         for topic in self.topics:
-            self.consumer.setsockopt(zmq.SUBSCRIBE, b"%d" % topic)
+            # "<id>;" and not "<id>": ZeroMQ matches by prefix, and the ";" that ends
+            # the topic on the wire keeps node 3 from also receiving node 301's messages.
+            self.consumer.setsockopt(zmq.SUBSCRIBE, b"%d;" % topic)
             self.message_queue[topic] = {}
             for aic_app in self.aic_apps:
                 if topic in aic_app.cell_ids:
@@ -583,7 +585,7 @@ class AicController:
         threading.Thread(target=self._monitor_command_receipts, daemon=True).start()
         if self.command_result_subscriber is not None:
             for topic in self.topics:
-                self.command_result_subscriber.setsockopt(zmq.SUBSCRIBE, str(topic).encode())
+                self.command_result_subscriber.setsockopt(zmq.SUBSCRIBE, f"{topic};".encode())
             threading.Thread(target=self.read_command_results, daemon=True).start()
         while not self.stop_event.is_set():
             time.sleep(1)
