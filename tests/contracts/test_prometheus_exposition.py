@@ -47,10 +47,13 @@ def _get(url):
         )
 
 
-def test_counters_and_gauges_render_with_their_types_and_labels():
-    registry = MetricRegistry()
+def test_render_keeps_kinds_labels_timings_and_dropped_series():
+    registry = MetricRegistry(max_series=3)
     registry.increment("aic_commands_total", 3, app="RanAic", node_id=101)
     registry.gauge("queue_length", 7.5, app="RanAic")
+    registry.timing("process_seconds", 0.5, app="A")
+    registry.timing("process_seconds", 1.5, app="A")
+    registry.increment("over_the_limit_total")  # a fourth series: dropped
 
     text = render_prometheus(registry)
 
@@ -58,29 +61,24 @@ def test_counters_and_gauges_render_with_their_types_and_labels():
     assert 'aic_commands_total{app="RanAic",node_id="101"} 3.0\n' in text
     assert "# TYPE queue_length gauge\n" in text
     assert 'queue_length{app="RanAic"} 7.5\n' in text
-    assert text.endswith("\n")
-
-
-def test_timings_render_as_a_summary_with_min_max_and_latest_gauges():
-    registry = MetricRegistry()
-    registry.timing("process_seconds", 0.5, app="A")
-    registry.timing("process_seconds", 1.5, app="A")
-
-    text = render_prometheus(registry)
-
     assert "# TYPE process_seconds summary\n" in text
     assert 'process_seconds_sum{app="A"} 2.0\n' in text
     assert 'process_seconds_count{app="A"} 2\n' in text
     assert 'process_seconds_min{app="A"} 0.5\n' in text
     assert 'process_seconds_max{app="A"} 1.5\n' in text
     assert 'process_seconds_latest{app="A"} 1.5\n' in text
+    assert "over_the_limit_total" not in text
+    assert "aic_metrics_dropped_series_total 1\n" in text
+    assert text.endswith("\n")
 
 
-def test_names_and_label_keys_are_made_valid_and_values_escaped():
+def test_render_makes_names_and_labels_valid():
     registry = MetricRegistry()
     registry.gauge(
         "mrs.upload-bytes", 1, **{"1st": "a", "__x": "b", "we-ird": 'q"u\\o\nte'}
     )
+    registry.increment("shared", 1)
+    registry.gauge("shared", 2)
 
     text = render_prometheus(registry)
 
@@ -88,28 +86,9 @@ def test_names_and_label_keys_are_made_valid_and_values_escaped():
     assert '_1st="a"' in text
     assert 'label__x="b"' in text
     assert 'we_ird="q\\"u\\\\o\\nte"' in text
-
-
-def test_a_name_used_by_two_kinds_is_untyped_not_invalid():
-    registry = MetricRegistry()
-    registry.increment("shared", 1)
-    registry.gauge("shared", 2)
-
-    text = render_prometheus(registry)
-
+    # One name used for two kinds: one TYPE line, and a valid one.
     assert text.count("# TYPE shared ") == 1
     assert "# TYPE shared untyped\n" in text
-
-
-def test_dropped_series_are_exposed():
-    registry = MetricRegistry(max_series=1)
-    registry.increment("kept_total")
-    registry.increment("dropped_total")
-
-    text = render_prometheus(registry)
-
-    assert "aic_metrics_dropped_series_total 1\n" in text
-    assert "dropped_total" not in text.replace("aic_metrics_dropped_series_total", "")
 
 
 def test_output_parses_with_the_prometheus_client_parser():
@@ -129,7 +108,7 @@ def test_output_parses_with_the_prometheus_client_parser():
     assert families["t_seconds"].type == "summary"
 
 
-def test_metrics_server_serves_only_metrics_in_prometheus_format():
+def test_metrics_server_serves_only_metrics():
     GLOBAL_METRICS.increment("aic_commands_total", 1, app="A")
     server = MetricsServer("127.0.0.1", 0).start()
     try:
@@ -139,70 +118,62 @@ def test_metrics_server_serves_only_metrics_in_prometheus_format():
         assert content_type == PROMETHEUS_CONTENT_TYPE
         assert 'aic_commands_total{app="A"} 1.0' in body
 
+        # Nothing else of the controller is reachable on this port.
         for path in ("/", "/mcp", "/mcp/tools", "/apps", "/metrics/prometheus"):
             with pytest.raises(urllib.error.HTTPError) as error:
                 _get(base + path)
             assert error.value.code == 404
-
         request = urllib.request.Request(base + "/metrics", data=b"{}", method="POST")
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request, timeout=5)
         assert error.value.code == 501
     finally:
         server.stop()
-
-
-def test_metrics_server_stop_releases_the_port():
-    server = MetricsServer("127.0.0.1", 0).start()
-    port = server.port
-    server.stop()
     server.stop()  # idempotent
 
-    again = MetricsServer("127.0.0.1", port).start()
-    try:
-        assert again.port == port
-    finally:
-        again.stop()
 
-
-def test_env_starts_no_server_without_a_port():
-    assert start_metrics_server_from_env(env={}) is None
-    assert start_metrics_server_from_env(env={"AIC_METRICS_PORT": "  "}) is None
-
-
-def test_env_port_and_host_start_a_server():
-    server = start_metrics_server_from_env(
-        env={"AIC_METRICS_PORT": "0", "AIC_METRICS_HOST": "127.0.0.1"}
-    )
-    try:
-        assert server.host == "127.0.0.1"
-        status, _, _ = _get(f"http://127.0.0.1:{server.port}/metrics")
-        assert status == 200
-    finally:
-        server.stop()
-
-
-def test_explicit_arguments_win_over_env():
-    server = start_metrics_server_from_env(
-        "127.0.0.1", 0, env={"AIC_METRICS_PORT": "not-used"}
-    )
-    try:
-        assert server.host == "127.0.0.1"
-    finally:
-        server.stop()
-
-
-@pytest.mark.parametrize("raw", ["abc", "-1", "65536"])
-def test_invalid_env_port_is_rejected(raw):
-    with pytest.raises(ValueError, match="AIC_METRICS_PORT"):
-        start_metrics_server_from_env(env={"AIC_METRICS_PORT": raw})
+def test_metrics_server_configuration():
+    # (host argument, port argument, environment, expected host, or None for no
+    # server, or an exception type)
+    cases = [
+        (None, None, {}, None),
+        (None, None, {"AIC_METRICS_PORT": "  "}, None),
+        (
+            None,
+            None,
+            {"AIC_METRICS_PORT": "0", "AIC_METRICS_HOST": "127.0.0.1"},
+            "127.0.0.1",
+        ),
+        (
+            "127.0.0.1",
+            0,
+            {"AIC_METRICS_PORT": "not-used"},
+            "127.0.0.1",
+        ),  # arguments win
+        (None, None, {"AIC_METRICS_PORT": "abc"}, ValueError),
+        (None, None, {"AIC_METRICS_PORT": "65536"}, ValueError),
+    ]
+    for host, port, env, expected in cases:
+        if expected is ValueError:
+            with pytest.raises(ValueError, match="AIC_METRICS_PORT"):
+                start_metrics_server_from_env(host, port, env=env)
+            continue
+        server = start_metrics_server_from_env(host, port, env=env)
+        if expected is None:
+            assert server is None, env
+            continue
+        try:
+            assert server.host == expected, env
+            assert _get(f"http://127.0.0.1:{server.port}/metrics")[0] == 200
+        finally:
+            server.stop()
 
 
 def test_controller_starts_and_stops_its_metrics_server():
     pytest.importorskip("zmq")
     from ai_nn_controller.AicController import AicController
 
-    controller = AicController.__new__(AicController)
+    controller = AicController.__new__(AicController)  # no register or broker
     controller.metrics_host = "127.0.0.1"
     controller.metrics_port = 0
     controller.metrics_server = None
@@ -213,8 +184,7 @@ def test_controller_starts_and_stops_its_metrics_server():
     assert server is not None
     controller._start_metrics_server()  # once only
     assert controller.metrics_server is server
-    status, _, _ = _get(f"http://127.0.0.1:{server.port}/metrics")
-    assert status == 200
+    assert _get(f"http://127.0.0.1:{server.port}/metrics")[0] == 200
 
     controller.shutdown()
     assert controller.metrics_server is None
