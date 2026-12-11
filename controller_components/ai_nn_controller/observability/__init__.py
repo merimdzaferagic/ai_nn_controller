@@ -22,18 +22,28 @@ from .metrics import BoundMetrics, GLOBAL_METRICS, MetricRegistry
 # Operation scopes: Observer combines logging and metrics behind obs.observe.
 # observer_for/attach_observer wire the interface onto classes in the decorators.
 from .observer import Observer, attach_observer, observer_for
+from .prometheus import (
+    CONTENT_TYPE as PROMETHEUS_CONTENT_TYPE,
+    MetricsServer,
+    render_prometheus,
+    start_metrics_server_from_env,
+)
 
 __all__ = [
     "BoundLogger",
     "BoundMetrics",
     "GLOBAL_METRICS",
     "MetricRegistry",
+    "MetricsServer",
+    "PROMETHEUS_CONTENT_TYPE",
     "Observer",
     "attach_observer",
     "bind_context",
     "current_context",
     "is_log_enabled",
     "observer_for",
+    "render_prometheus",
     "safe_exception",
+    "start_metrics_server_from_env",
     "structured_log",
 ]

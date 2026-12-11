@@ -22,10 +22,18 @@ import re
 import uuid
 
 from fastapi import FastAPI, Request
+from fastapi.responses import PlainTextResponse
 from .managers.AicManager import AicManager
 from .mcp.fastapi_integration import create_mcp_router
 from .mcp.tool_registry import MCPToolRegistry
-from .observability import GLOBAL_METRICS, bind_context, safe_exception, structured_log
+from .observability import (
+    GLOBAL_METRICS,
+    PROMETHEUS_CONTENT_TYPE,
+    bind_context,
+    render_prometheus,
+    safe_exception,
+    structured_log,
+)
 from .config import vprint
 
 # Global controller reference (set by create_app)
@@ -136,7 +144,8 @@ def create_app(controller=None):
             "endpoints": {
                 "apps": "/apps - List all registered applications",
                 "health": "/health - Health check endpoint",
-                "metrics": "/metrics - Process-local observability metrics",
+                "metrics": "/metrics - Process-local observability metrics (JSON)",
+                "metrics_prometheus": "/metrics/prometheus - The same metrics in the Prometheus text format",
                 "mcp": "/mcp - MCP (Model Context Protocol) endpoints for AI agents",
                 "mcp_tools": "/mcp/tools - List available MCP tools",
                 "docs": "/docs - Swagger UI documentation",
@@ -157,6 +166,11 @@ def create_app(controller=None):
     def metrics(name: str = None, app: str = None, plugin: str = None):
         """Read metrics with optional exact-match filters."""
         return GLOBAL_METRICS.snapshot(name=name, app=app, plugin=plugin)
+
+    @app.get("/metrics/prometheus", response_class=PlainTextResponse)
+    def metrics_prometheus():
+        """All metrics in the Prometheus text format (version 0.0.4)."""
+        return PlainTextResponse(render_prometheus(GLOBAL_METRICS), media_type=PROMETHEUS_CONTENT_TYPE)
 
     @app.get("/apps")
     def list_apps():
