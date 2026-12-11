@@ -89,7 +89,7 @@ def _run_commands(runner, publisher, messages):
 def context():
     context = zmq.Context()
     yield context
-    context.term()
+    context.destroy(linger=0)  # closes any socket a failed test left open, so it cannot hang
 
 
 @pytest.fixture
@@ -158,14 +158,9 @@ def test_controller_subscribes_to_exact_node_topics(context, publisher):
     controller.max_queue_size, controller.message_queue = 10, {}
     controller.topics = [3]
     controller.aic_apps = [types.SimpleNamespace(u_name="App", cell_ids=[3])]
-    controller._AicController__aic_app_setup = lambda: None
-    controller.read_message = lambda: None
-    controller._monitor_command_receipts = lambda: None
-    controller.read_command_results = lambda: None
-    controller.stop_event = threading.Event()
-    controller.stop_event.set()  # subscribe, start nothing, return
 
-    controller._run_controller_only()
+    controller._AicController__set_topics()
+    controller._subscribe_command_results()
     time.sleep(0.3)  # let the subscriptions reach the publishers
     for socket in (measurements, results):
         socket.send_string("301;for 301")
