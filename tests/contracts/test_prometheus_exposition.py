@@ -10,18 +10,16 @@ from __future__ import annotations
 
 import sys
 import threading
-import types
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+# Import the real package, so its __init__ runs: a bare namespace module would
+# skip it and expose the import cycle between mcp.tool_generator and decorators.
 ROOT = Path(__file__).resolve().parents[2]
-FRAMEWORK_PACKAGE = ROOT / "controller_components" / "ai_nn_controller"
-framework_namespace = types.ModuleType("ai_nn_controller")
-framework_namespace.__path__ = [str(FRAMEWORK_PACKAGE)]
-sys.modules.setdefault("ai_nn_controller", framework_namespace)
+sys.path.insert(0, str(ROOT / "controller_components"))
 
 from ai_nn_controller.observability import (
     GLOBAL_METRICS,
