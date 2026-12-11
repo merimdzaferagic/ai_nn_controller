@@ -596,6 +596,7 @@ class AicController:
                                port=self.metrics_server.port)
 
     def run(self):
+        # Started here as well, so a port in use fails before the API comes up.
         self._start_metrics_server()
         if self.with_api:
             self._run_with_api()
@@ -603,6 +604,9 @@ class AicController:
             self._run_controller_only()
 
     def _run_controller_only(self):
+        # Every way of running the controller gets here, including the API
+        # served by uvicorn directly (server.py's lifespan), which skips run().
+        self._start_metrics_server()
         self.__aic_app_setup()
         self.__set_topics()
         threading.Thread(target=self.read_message, daemon=True).start()
