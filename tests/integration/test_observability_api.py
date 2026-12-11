@@ -92,3 +92,21 @@ def test_metrics_endpoint_does_not_register_an_mcp_tool():
     create_app(FakeController())
     create_app(FakeController())
     assert MCPToolRegistry.get_tool("AicController_get_metrics") is None
+
+
+def test_prometheus_route_serves_text_and_json_metrics_are_unchanged():
+    from ai_nn_controller.observability import PROMETHEUS_CONTENT_TYPE
+
+    GLOBAL_METRICS.increment("aic_commands_total", 2, app="NetworkApp1")
+    app = create_app(FakeController())
+
+    with TestClient(app) as client:
+        text = client.get("/metrics/prometheus")
+        assert text.status_code == 200
+        assert text.headers["content-type"] == PROMETHEUS_CONTENT_TYPE
+        assert "# TYPE aic_commands_total counter" in text.text
+        assert 'aic_commands_total{app="NetworkApp1"} 2.0' in text.text
+
+        snapshot = client.get("/metrics").json()
+        assert snapshot["series"][0]["name"] == "aic_commands_total"
+        assert snapshot["series"][0]["value"] == 2.0

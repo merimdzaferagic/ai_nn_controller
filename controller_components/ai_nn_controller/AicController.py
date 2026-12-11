@@ -10,6 +10,7 @@ import os
 import threading
 import time
 import uuid
+from typing import Optional
 
 import zmq
 
@@ -25,7 +26,7 @@ from .helpers.Validator import Validator
 from .jobs import AppJobRunner
 from .managers.AicManager import AicManager
 from .mcp.tool_generator import MCPToolGenerator
-from .observability import structured_log
+from .observability import start_metrics_server_from_env, structured_log
 from .plugin_framework import PluginManager, load_plugin_entrypoints, validate_app_plugins
 from .plugins import CapabilityMetadata, PluginRegistry, load_app_entrypoints
 from .protocol import MessageEnvelope, decode_message, encode_message
@@ -34,12 +35,28 @@ from .safety import SafetyPolicyEngine
 
 
 class AicController:
-    def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False):
+    def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False,
+                 metrics_host: Optional[str] = None, metrics_port: Optional[int] = None):
+        """Set up the controller.
+
+        Args:
+            with_api: Serve the REST API and MCP on ``api_host``:``api_port``.
+            api_host: Address the API binds.
+            api_port: Port the API binds.
+            verbose: Enable DEBUG logs.
+            metrics_host: Address of the Prometheus metrics listener; else
+                ``AIC_METRICS_HOST``, else ``0.0.0.0``.
+            metrics_port: Port of a listener that serves only ``GET /metrics`` in the
+                Prometheus text format; else ``AIC_METRICS_PORT``. Neither: no listener.
+        """
         AicConfig.set_verbose(verbose)
         self.verbose = verbose
         self.with_api = with_api
         self.api_host = api_host
         self.api_port = api_port
+        self.metrics_host = metrics_host
+        self.metrics_port = metrics_port
+        self.metrics_server = None
 
         self.max_queue_size = int(os.getenv("AIC_MAX_QUEUE_SIZE", "500"))
         self.command_ack_timeout = float(os.getenv("AIC_COMMAND_ACK_TIMEOUT_SECONDS", "5"))
@@ -570,7 +587,16 @@ class AicController:
     def discover_capabilities(self):
         return PluginRegistry.discover()
 
+    def _start_metrics_server(self):
+        """Start the metrics-only listener once, if a metrics port is configured."""
+        if self.metrics_server is None:
+            self.metrics_server = start_metrics_server_from_env(self.metrics_host, self.metrics_port)
+            if self.metrics_server is not None:
+                structured_log("metrics_server_started", host=self.metrics_server.host,
+                               port=self.metrics_server.port)
+
     def run(self):
+        self._start_metrics_server()
         if self.with_api:
             self._run_with_api()
         else:
@@ -596,6 +622,9 @@ class AicController:
 
     def shutdown(self):
         self.stop_event.set()
+        if getattr(self, "metrics_server", None) is not None:
+            self.metrics_server.stop()
+            self.metrics_server = None
         for app_class in AicManager.aic_apps.values():
             if getattr(app_class, "_job_runner", None) is not None:
                 app_class._job_runner.shutdown()

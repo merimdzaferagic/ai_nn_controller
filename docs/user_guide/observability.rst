@@ -58,8 +58,46 @@ Metric writes return ``False`` when a new series is dropped.
 With the API enabled, ``GET /metrics`` returns a JSON snapshot. Exact-match
 filters are ``name``, ``app``, and ``plugin``; for example,
 ``/metrics?app=NetworkApp1&name=aic_operations_total``. Metrics live in the
-controller process and reset on process exit. This endpoint is not a Prometheus
-text exporter, and there is no metrics MCP tool.
+controller process and reset on process exit. There is no metrics MCP tool.
+
+Prometheus
+~~~~~~~~~~
+
+The same metrics are available in the Prometheus text format (version 0.0.4):
+
+* ``GET /metrics/prometheus`` on the API port, when the API is enabled.
+* ``GET /metrics`` on a separate, metrics-only port, when ``AIC_METRICS_PORT``
+  is set (or ``AicController(metrics_port=...)``). ``AIC_METRICS_HOST`` sets its
+  address (default ``0.0.0.0``). It also runs without the API.
+
+Prefer the separate port when Prometheus runs on another machine. The API port
+also serves the REST control endpoints and MCP, which have no authentication;
+the metrics port serves nothing else, so it can be exposed on its own:
+
+.. code-block:: yaml
+
+   aic_server:
+     environment:
+       - AIC_METRICS_PORT=9000
+     ports:
+       - "127.0.0.1:8000:8000"   # REST and MCP: local only
+       - "9000:9000"             # metrics: for Prometheus
+
+.. code-block:: yaml
+
+   # prometheus.yml
+   scrape_configs:
+     - job_name: aic
+       static_configs:
+         - targets: ["aic-host:9000"]
+
+Counters and gauges keep their kind. A timing becomes a summary
+(``<name>_sum``, ``<name>_count``) plus gauges ``<name>_min``, ``<name>_max``
+and ``<name>_latest``. Characters Prometheus does not allow in names, such as
+``.`` and ``-``, become ``_``; a label key that Prometheus would reject gets a
+valid form (``1st`` becomes ``_1st``). If one name is used for two kinds, its
+family is typed ``untyped``. ``aic_metrics_dropped_series_total`` counts series
+refused by the cardinality limit.
 
 Operation Scopes: Duration and Outcome
 -------------------------------------
