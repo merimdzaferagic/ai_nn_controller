@@ -4,15 +4,23 @@
 # - under the AGPL (see LICENSE)
 # - under a commercial licence (contact infoknex@tcd.ie)
 
-"""Prometheus text exposition of the process-local metrics.
+"""Prometheus monitoring plugin: serves the controller's metrics for scraping.
 
-``render_prometheus()`` turns a :class:`MetricRegistry` into the Prometheus text
-format (version 0.0.4). ``MetricsServer`` serves only that text on its own port,
-so Prometheus can scrape a controller without reaching its REST and MCP
-endpoints, which are unauthenticated.
+While the controller runs, the plugin serves the process-local metrics
+(``GLOBAL_METRICS``, the same store as the REST API's ``GET /metrics``) in the
+Prometheus text format (version 0.0.4) on a port of its own. That port has no
+other routes, so Prometheus can scrape it without reaching the controller's
+REST and MCP endpoints, which are unauthenticated.
 
-The controller starts a ``MetricsServer`` when ``AIC_METRICS_PORT`` is set (see
-:func:`start_metrics_server_from_env`).
+Configuration (read in ``connect()``):
+
+* ``PROMETHEUS_METRICS_PORT``: port to listen on (default ``9000``; ``0``
+  picks a free port).
+* ``PROMETHEUS_METRICS_HOST``: address to bind (default ``0.0.0.0``).
+
+The controller connects every installed plugin at startup, so installing this
+package is enough to turn the listener on; apps need not list it in
+``required_plugins``.
 """
 
 from __future__ import annotations
@@ -24,15 +32,22 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from .metrics import GLOBAL_METRICS, MetricRegistry
+from ai_nn_controller.observability import GLOBAL_METRICS, MetricRegistry
+from ai_nn_controller.plugin_framework import MonitoringPlugin, aic_plugin
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 9000
+
+#: Counts series the registry refused because of its cardinality limit.
+DROPPED_SERIES_METRIC = "aic_metrics_dropped_series_total"
 
 _INVALID_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:]")
 _INVALID_LABEL_CHARS = re.compile(r"[^A-Za-z0-9_]")
 
-#: Counts series the registry refused because of its cardinality limit.
-DROPPED_SERIES_METRIC = "aic_metrics_dropped_series_total"
+
+# --- Text exposition ---------------------------------------------------------
 
 
 def _metric_name(name: str) -> str:
@@ -131,12 +146,8 @@ def render_prometheus(registry: Optional[MetricRegistry] = None) -> str:
         if kind in ("counter", "gauge"):
             families.add(name, kind, name, labels, _format_value(value))
         elif kind == "timing":
-            families.add(
-                name, "summary", f"{name}_sum", labels, _format_value(value["total"])
-            )
-            families.add(
-                name, "summary", f"{name}_count", labels, _format_value(value["count"])
-            )
+            families.add(name, "summary", f"{name}_sum", labels, _format_value(value["total"]))
+            families.add(name, "summary", f"{name}_count", labels, _format_value(value["count"]))
             for field in ("min", "max", "latest"):
                 if value.get(field) is not None:
                     families.add(
@@ -154,6 +165,9 @@ def render_prometheus(registry: Optional[MetricRegistry] = None) -> str:
         _format_value(snapshot["dropped_series"]),
     )
     return families.render()
+
+
+# --- Metrics-only HTTP listener ---------------------------------------------
 
 
 class _MetricsHandler(BaseHTTPRequestHandler):
@@ -201,14 +215,16 @@ class MetricsServer:
         """The bound port: the requested one, or the one picked for port 0."""
         return self._httpd.server_address[1] if self._httpd else self.requested_port
 
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     def start(self) -> "MetricsServer":
-        handler = type(
-            "MetricsHandler", (_MetricsHandler,), {"registry": self.registry}
-        )
+        handler = type("MetricsHandler", (_MetricsHandler,), {"registry": self.registry})
         self._httpd = ThreadingHTTPServer((self.host, self.requested_port), handler)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(
-            target=self._httpd.serve_forever, name="aic-metrics-server", daemon=True
+            target=self._httpd.serve_forever, name="prometheus-metrics-server", daemon=True
         )
         self._thread.start()
         return self
@@ -224,36 +240,86 @@ class MetricsServer:
             self._thread = None
 
 
-def start_metrics_server_from_env(
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    env: Optional[Mapping[str, str]] = None,
-) -> Optional[MetricsServer]:
-    """Start a :class:`MetricsServer` if a port is given or ``AIC_METRICS_PORT`` is set.
+def server_config(env: Optional[Mapping[str, str]] = None) -> Tuple[str, int]:
+    """Read the listener's host and port from the environment.
 
     Args:
-        host: Address to bind; else ``AIC_METRICS_HOST``, else ``0.0.0.0``.
-        port: Port to bind; else ``AIC_METRICS_PORT``. Neither: no server.
         env: The environment to read (defaults to ``os.environ``).
 
     Returns:
-        The running server, or ``None`` when no port is configured.
+        ``(host, port)``.
 
     Raises:
-        ValueError: If the port is not an integer from 0 to 65535.
+        ValueError: If ``PROMETHEUS_METRICS_PORT`` is not an integer from 0 to 65535.
     """
     env = os.environ if env is None else env
-    if port is None:
-        raw = (env.get("AIC_METRICS_PORT") or "").strip()
-        if not raw:
-            return None
-        try:
-            port = int(raw)
-        except ValueError:
-            raise ValueError(
-                f"AIC_METRICS_PORT must be an integer, not {raw!r}"
-            ) from None
-    if not 0 <= int(port) <= 65535:
-        raise ValueError(f"AIC_METRICS_PORT must be from 0 to 65535, not {port}")
-    host = host or (env.get("AIC_METRICS_HOST") or "").strip() or "0.0.0.0"
-    return MetricsServer(host, int(port)).start()
+    host = (env.get("PROMETHEUS_METRICS_HOST") or "").strip() or DEFAULT_HOST
+    raw = (env.get("PROMETHEUS_METRICS_PORT") or "").strip()
+    if not raw:
+        return host, DEFAULT_PORT
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ValueError(f"PROMETHEUS_METRICS_PORT must be an integer, not {raw!r}") from None
+    if not 0 <= port <= 65535:
+        raise ValueError(f"PROMETHEUS_METRICS_PORT must be from 0 to 65535, not {port}")
+    return host, port
+
+
+# --- Plugin ------------------------------------------------------------------
+
+
+@aic_plugin(name="Prometheus", plugin_type="monitoring")
+class PrometheusPlugin(MonitoringPlugin):
+    """Serve the controller's metrics to Prometheus on a metrics-only port."""
+
+    server: Optional[MetricsServer] = None
+
+    @classmethod
+    def connect(cls) -> None:
+        if cls.server is not None:
+            return
+        host, port = server_config()
+        cls.server = MetricsServer(host, port).start()
+        cls.obs.log.info("metrics_server_started", host=cls.server.host, port=cls.server.port)
+
+    @classmethod
+    def disconnect(cls) -> None:
+        server, cls.server = cls.server, None
+        if server is not None:
+            server.stop()
+            cls.obs.log.info("metrics_server_stopped")
+
+    @classmethod
+    def is_healthy(cls) -> bool:
+        return cls.server is not None and cls.server.running
+
+    @classmethod
+    def push_metric(cls, name: str, value: float, labels: dict = None) -> bool:
+        """Set a gauge in the shared registry, so the next scrape reports it.
+
+        Apps can also write metrics through their own ``cls.obs.metrics``, which
+        adds the app's name as a label; this call adds no labels of its own.
+
+        Returns:
+            ``False`` if the series was dropped by the cardinality limit.
+        """
+        return GLOBAL_METRICS.gauge(name, value, **(labels or {}))
+
+    @classmethod
+    def get_metric(cls, name: str, labels: dict = None) -> Optional[float]:
+        """Return the value of the counter or gauge with exactly these labels.
+
+        Returns:
+            The value, or ``None`` if there is no such counter or gauge.
+        """
+        wanted = {str(key): str(value) for key, value in (labels or {}).items()}
+        for series in GLOBAL_METRICS.snapshot(name=name)["series"]:
+            if series["type"] in ("counter", "gauge") and series["labels"] == wanted:
+                return series["value"]
+        return None
+
+    @classmethod
+    def render(cls) -> str:
+        """The current metrics in the Prometheus text format."""
+        return render_prometheus(GLOBAL_METRICS)
