@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prometheus-plugin"
+version = "0.1.0"
+description = "Prometheus monitoring plugin for ai_nn_controller: serves the controller's metrics for scraping"
+requires-python = ">=3.9"
+license = {text = "AGPL-3.0"}
+dependencies = ["ai_nn_controller>=1.0.0"]
+
+[project.entry-points."ai_nn_controller.plugin_init"]
+prometheus_plugin = "prometheus_plugin:PrometheusPlugin"
+
+[tool.setuptools]
+py-modules = ["prometheus_plugin"]

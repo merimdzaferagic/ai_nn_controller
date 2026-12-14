@@ -58,8 +58,19 @@ Metric writes return ``False`` when a new series is dropped.
 With the API enabled, ``GET /metrics`` returns a JSON snapshot. Exact-match
 filters are ``name``, ``app``, and ``plugin``; for example,
 ``/metrics?app=NetworkApp1&name=aic_operations_total``. Metrics live in the
-controller process and reset on process exit. This endpoint is not a Prometheus
-text exporter, and there is no metrics MCP tool.
+controller process and reset on process exit. There is no metrics MCP tool.
+
+Prometheus
+~~~~~~~~~~
+
+``GET /metrics`` returns JSON. To serve the same metrics in the Prometheus text format,
+install the Prometheus plugin (``plugins/prometheus_plugin``) in the controller's
+container. It serves only ``GET /metrics`` on its own port, by default 9000. Set the port
+with ``PROMETHEUS_METRICS_PORT`` and the bind address with ``PROMETHEUS_METRICS_HOST``.
+This port can be exposed to Prometheus without exposing the REST and MCP port, which has
+no authentication. The plugin's ``README.md`` covers the Docker setup and how each metric
+kind is mapped to the Prometheus format. To use a different metrics backend, replace the
+plugin; the controller does not change.
 
 Operation Scopes: Duration and Outcome
 -------------------------------------

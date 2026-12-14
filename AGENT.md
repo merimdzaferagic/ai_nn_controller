@@ -118,6 +118,7 @@ broker address at registration time — nothing else is hardcoded.
 | 5558 | register REP | Registration (all) |
 | 6379 | Redis | Register state |
 | 8000 | AIC Server | REST API + MCP |
+| 9000 | AIC Server | Prometheus metrics, only when `plugins/prometheus_plugin` is installed (`PROMETHEUS_METRICS_PORT`) |
 
 ---
 
@@ -593,7 +594,8 @@ cls.obs.metrics.increment("cache_hits_total")
 
 Logs are JSON on stdout. Controller `verbose=True` enables DEBUG records and
 basename-only stack-frame metadata. Process-local metrics are available through
-`GET /metrics`; no metrics MCP tool is registered. Only `obs` is reserved on
+`GET /metrics` (JSON); no metrics MCP tool is registered. For Prometheus, install
+`plugins/prometheus_plugin`, which serves them on a metrics-only port. Only `obs` is reserved on
 decorated apps and plugins.
 
 REST requests accept and echo a bounded `X-Correlation-ID`; invalid or missing values
