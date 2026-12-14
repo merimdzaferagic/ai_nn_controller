@@ -43,26 +43,39 @@ DEFAULT_PORT = 9000
 #: Counts series the registry refused because of its cardinality limit.
 DROPPED_SERIES_METRIC = "aic_metrics_dropped_series_total"
 
-_INVALID_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:]")
-_INVALID_LABEL_CHARS = re.compile(r"[^A-Za-z0-9_]")
+# The prefix also escapes itself, so a literal escape-looking input is distinct.
+_ESCAPE = "aic_encoded_"
+_METRIC = re.compile(r"[A-Za-z_:][A-Za-z0-9_:]*")
+_UNSAFE_VALUE = re.compile(r"[\x00-\x09\x0b-\x1f\ud800-\udfff]")
+_LABEL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_TIMING_SAMPLES = tuple("_seconds_" + field for field in ("sum", "count", "min", "max", "latest"))
 
 
-# --- Text exposition ---------------------------------------------------------
+def _hex(text: str) -> str:
+    return text.encode("utf-8", errors="surrogatepass").hex()
 
 
-def _metric_name(name: str) -> str:
-    """Map a registry name (which may contain ``.`` or ``-``) to a Prometheus name."""
-    return _INVALID_NAME_CHARS.sub("_", name)
+def _metric_name(name: str, kind: str) -> str:
+    """Assign the plain spelling to one kind independently of registry contents."""
+    plain_kind = "counter" if name.endswith("_total") else "timing" if name.endswith("_seconds") else "gauge"
+    if (
+        kind == plain_kind
+        and _METRIC.fullmatch(name)
+        and not name.startswith((_ESCAPE, "scrape_", "__"))
+        and name not in (DROPPED_SERIES_METRIC, "up")
+        and not name.endswith(_TIMING_SAMPLES)
+    ):
+        return name
+    suffix = "_total" if kind == "counter" else ""
+    return f"{_ESCAPE}{kind}_{_hex(name)}{suffix}"
 
 
 def _label_name(name: str) -> str:
-    """Map a label key to a Prometheus label name; ``__`` prefixes are reserved."""
-    sanitized = _INVALID_LABEL_CHARS.sub("_", name)
-    if not sanitized or sanitized[0].isdigit():
-        sanitized = "_" + sanitized
-    if sanitized.startswith("__"):
-        sanitized = "label" + sanitized
-    return sanitized
+    # Keep exporter dimensions distinct from scrape target and summary labels.
+    if (_LABEL.fullmatch(name) and not name.startswith((_ESCAPE, "__", "exported_"))
+            and name not in ("instance", "job", "quantile", "le")):
+        return name
+    return f"{_ESCAPE}key_{_hex(name)}"
 
 
 def _escape_label_value(value: str) -> str:
@@ -70,14 +83,12 @@ def _escape_label_value(value: str) -> str:
 
 
 def _format_labels(labels: Mapping[str, str]) -> str:
-    seen = set()
     parts = []
-    for key, value in labels.items():
-        name = _label_name(key)
-        if name in seen:  # two keys that sanitize alike: keep the first
-            continue
-        seen.add(name)
-        parts.append(f'{name}="{_escape_label_value(str(value))}"')
+    for key, value in sorted(labels.items()):
+        # Prometheus treats an empty label value as an absent dimension.
+        if not value or value.startswith(_ESCAPE) or _UNSAFE_VALUE.search(value):
+            value = _ESCAPE + _hex(value)
+        parts.append(f'{_label_name(key)}="{_escape_label_value(value)}"')
     return "{" + ",".join(parts) + "}" if parts else ""
 
 
@@ -107,9 +118,6 @@ class _Families:
             self._order.append(family)
             self._types[family] = kind
             self._samples[family] = []
-        elif self._types[family] != kind:
-            # One name used for two kinds: valid output beats a guessed type.
-            self._types[family] = "untyped"
         self._samples[family].append((sample, labels, value))
 
     def render(self) -> str:
@@ -126,9 +134,8 @@ def render_prometheus(registry: Optional[MetricRegistry] = None) -> str:
 
     Counters and gauges keep their kind. A timing becomes a summary family
     (``<name>_sum``, ``<name>_count``) plus gauges ``<name>_min``,
-    ``<name>_max`` and ``<name>_latest``. Characters Prometheus does not allow
-    in names (``.``, ``-``) become ``_``. If one name ends up with two kinds,
-    its family is typed ``untyped``.
+    ``<name>_max`` and ``<name>_latest``. Family and dimension names use a stable,
+    reversible escape scheme when their plain spelling is reserved or invalid.
 
     Args:
         registry: The registry to render; defaults to ``GLOBAL_METRICS``.
@@ -139,10 +146,10 @@ def render_prometheus(registry: Optional[MetricRegistry] = None) -> str:
     snapshot = (registry or GLOBAL_METRICS).snapshot()
     families = _Families()
     for series in snapshot["series"]:
-        name = _metric_name(series["name"])
+        kind = series["type"]
+        name = _metric_name(series["name"], kind)
         labels = _format_labels(series["labels"])
         value = series["value"]
-        kind = series["type"]
         if kind in ("counter", "gauge"):
             families.add(name, kind, name, labels, _format_value(value))
         elif kind == "timing":

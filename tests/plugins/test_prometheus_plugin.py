@@ -96,13 +96,14 @@ def test_render_makes_names_and_labels_valid(module):
 
     text = module.render_prometheus(registry)
 
-    assert "# TYPE mrs_upload_bytes gauge\n" in text
-    assert '_1st="a"' in text
-    assert 'label__x="b"' in text
-    assert 'we_ird="q\\"u\\\\o\\nte"' in text
-    # One name used for two kinds: one TYPE line, and a valid one.
+    assert "# TYPE aic_encoded_gauge_6d72732e75706c6f61642d6279746573 gauge\n" in text
+    assert 'aic_encoded_key_317374="a"' in text
+    assert 'aic_encoded_key_5f5f78="b"' in text
+    assert 'aic_encoded_key_77652d697264="q\\"u\\\\o\\nte"' in text
+    # The gauge owns the plain name even when a counter uses it too.
     assert text.count("# TYPE shared ") == 1
-    assert "# TYPE shared untyped\n" in text
+    assert "# TYPE shared gauge\n" in text
+    assert "# TYPE aic_encoded_counter_736861726564_total counter\n" in text
 
 
 def test_output_parses_with_the_prometheus_client_parser(module):
@@ -120,7 +121,7 @@ def test_output_parses_with_the_prometheus_client_parser(module):
     }
 
     assert families["aic_commands"].type == "counter"
-    assert families["odd_name_1"].samples[0].labels == {"app": 'x"y'}
+    assert families["aic_encoded_gauge_6f64642e6e616d652d31"].samples[0].labels == {"app": 'x"y'}
     assert families["t_seconds"].type == "summary"
 
 
@@ -197,3 +198,65 @@ def test_push_and_get_metric(plugin, registry):
     assert plugin.get_metric("events_total") == 2.0
 
     assert 'queue_length{node_id="7"} 4.0' in plugin.render()
+
+
+def test_exported_identities_survive_collisions_and_registry_rebuild(module):
+    from ai_nn_controller.observability import MetricRegistry
+
+    def encoded(kind, name):
+        return "aic_encoded_" + kind + "_" + name.encode().hex()
+
+    timing = encoded("timing", "delay")
+    escaped = encoded("gauge", "rack.temp")
+    fixtures = [
+        ("gauge", "rack.temp", {}, escaped),
+        ("gauge", "rack-temp", {}, encoded("gauge", "rack-temp")),
+        ("gauge", "rack_temp", {}, "rack_temp"),
+        ("gauge", escaped, {}, encoded("gauge", escaped)),
+        ("increment", "shared", {}, encoded("counter", "shared") + "_total"),
+        ("gauge", "shared", {}, "shared"),
+        ("timing", "delay", {}, timing + "_sum"),
+        ("timing", "delay_seconds", {}, "delay_seconds_sum"),
+        ("gauge", "aic_metrics_dropped_series_total", {},
+         encoded("gauge", "aic_metrics_dropped_series_total")),
+    ]
+    for suffix in ("sum", "count", "min", "max", "latest"):
+        for stem in ("delay", "delay_seconds"):
+            name = stem + "_" + suffix
+            fixtures.append(("gauge", name, {}, name if stem == "delay" else encoded("gauge", name)))
+
+    def render(rows):
+        registry = MetricRegistry()
+        for i, (method, name, labels, _) in rows:
+            getattr(registry, method)(name, i, **labels)
+        return module.render_prometheus(registry)
+
+    rows = list(enumerate(fixtures, 1))
+    complete = render(rows)
+    assert complete == render(reversed(rows))
+    samples = [line for line in complete.splitlines() if not line.startswith("#")]
+    assert len(samples) == len({line.split()[0] for line in samples})
+    for row in rows:
+        i, (_, _, _, expected) = row
+        line = f"{expected} {i}.0"
+        assert line in samples
+        assert line in render([row]).splitlines()
+    assert "aic_metrics_dropped_series_total 0" in samples
+
+
+def test_every_dimension_survives_label_encoding(module):
+    from ai_nn_controller.observability import MetricRegistry
+
+    registry = MetricRegistry()
+    registry.gauge("queue", 1, **{"node-id": "7"})
+    registry.gauge("queue", 2, node_id="7")
+    registry.gauge("queue", 3, **{"node-id": "7", "node_id": "7", "": "",
+                                  "aic_encoded_key_": "aic_encoded_", "job": "local"})
+    registry.gauge("queue", 4)
+    samples = module.render_prometheus(registry).splitlines()
+    assert 'queue{aic_encoded_key_6e6f64652d6964="7"} 1.0' in samples
+    assert 'queue{node_id="7"} 2.0' in samples
+    assert ('queue{aic_encoded_key_="aic_encoded_",'
+            'aic_encoded_key_6169635f656e636f6465645f6b65795f="aic_encoded_6169635f656e636f6465645f",'
+            'aic_encoded_key_6a6f62="local",aic_encoded_key_6e6f64652d6964="7",node_id="7"} 3.0') in samples
+    assert "queue 4.0" in samples

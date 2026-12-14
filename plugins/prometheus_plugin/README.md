@@ -71,11 +71,22 @@ scrape_configs:
 
 Counters and gauges keep their kind. A timing becomes a summary (`<name>_sum`,
 `<name>_count`) plus the gauges `<name>_min`, `<name>_max` and `<name>_latest`.
-Characters that Prometheus does not allow in names, such as `.` and `-`, become `_`.
-A label key that Prometheus would reject is given a valid form (`1st` becomes `_1st`).
-If one name is used for two kinds, its family is typed `untyped`.
-`aic_metrics_dropped_series_total` counts the series that the registry refused because
-of its cardinality limit.
+Each valid plain family name has one owner: counters ending in `_total`, timings
+ending in `_seconds`, and gauges otherwise. This keeps names stable when another
+kind appears or disappears. Other kinds, invalid names, names beginning with
+`aic_encoded_`, `__` or `scrape_`, `up`, generated timing sample names
+(`_seconds_sum/count/min/max/latest`), and the diagnostic
+`aic_metrics_dropped_series_total` use `aic_encoded_<kind>_<hex>` (with
+`_total` appended for counters). Hex encodes the complete original UTF-8 name.
+Only the exporter emits the literal diagnostic, which counts registry drops.
+
+Ordinary label keys and values pass through. Invalid keys, keys starting with
+`__`, `exported_` or `aic_encoded_`, and `job`, `instance`, `le` and `quantile`
+use `aic_encoded_key_<hex>` so all original dimensions survive scraping.
+Empty values, values starting with the escape prefix, and values containing
+C0 controls other than newline or unpaired surrogates use `aic_encoded_<hex>`
+(UTF-8 with surrogate pass-through). Quotes, newlines and backslashes otherwise
+use standard exposition escaping. All mappings depend only on the source series.
 
 ## API
 
