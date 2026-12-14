@@ -121,7 +121,9 @@ class NodeRunner:
         self.command_subscriber = self.context.socket(zmq.SUB)
         self.command_subscriber.setsockopt(zmq.RCVHWM, self.max_pending_commands)
         self.command_subscriber.connect(f"tcp://{self.databus_ip}:{self.command_port}")
-        self.command_subscriber.setsockopt_string(zmq.SUBSCRIBE, str(self.node_id))
+        # ZeroMQ subscriptions match by prefix: "3" alone would also match "301;...".
+        # The ";" that ends the topic on the wire makes the match exact.
+        self.command_subscriber.setsockopt_string(zmq.SUBSCRIBE, f"{self.node_id};")
 
         if getattr(self.node, "command_acknowledgments", False) and self.command_result_port:
             self.command_result_pusher = self.context.socket(zmq.PUSH)
@@ -209,6 +211,8 @@ class NodeRunner:
                 parts = message.split(";", 1)
                 if len(parts) != 2:
                     continue
+                if parts[0] != str(self.node_id):
+                    continue  # addressed to another node: never apply it
                 payload = json.loads(parts[1])
                 envelope = payload if isinstance(payload, dict) and payload.get("schema") == "urn:ai-nnc:envelope:1" else None
                 if envelope:
