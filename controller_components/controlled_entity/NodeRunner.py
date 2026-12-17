@@ -147,7 +147,18 @@ class NodeRunner:
         msg = messages.alive.copy()
         msg["node_id"] = self.node_id
         self._send_msg(msg)
-        _ = self._read_msg()
+        response = self._read_msg()
+        if response.get("msg_type") == "err_msg":
+            # The register unregistered this node (it missed alives, or the register lost
+            # its state): register again, with the same measurements and controls. Its
+            # sockets to the databus stay as they are.
+            print(f"[ALIVE] Refused ({response.get('msg_content')}): registering again")
+            try:
+                self._register()
+                self._register_pms()
+                self._register_ctrls()
+            except RuntimeError as e:
+                print(f"[ALIVE] Registering again failed, retrying at the next alive: {e}")
 
     def _build_measurement_payload(self, measurements: dict) -> str:
         """Serialize a measurements dict to the v2 wire-format JSON string."""
