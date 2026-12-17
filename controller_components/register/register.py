@@ -168,11 +168,18 @@ def handle_msgs():
 def check_network_nodes_status():
     while True:
         try:
-            for node_id in register.get_network_nodes():
-                register.check_if_network_node_is_alive(node_id)
-            sleep(2)
+            nodes = register.get_network_nodes()
         except Exception as e:
             print(e)
+            nodes = []
+        # Errors are caught per node, so one node's error neither skips the other nodes nor the
+        # sleep (a pass without it would count every node down twice).
+        for node_id in nodes:
+            try:
+                register.check_if_network_node_is_alive(node_id)
+            except Exception as e:
+                print(e)
+        sleep(2)
 
 
 if __name__=="__main__":

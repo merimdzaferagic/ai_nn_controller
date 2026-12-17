@@ -33,6 +33,9 @@ import zmq
 import json
 import redis
 
+REGISTER_CHECKS = 9
+ALIVE_CHECKS = 3
+
 
 class RegisterInterface:
     """
@@ -220,11 +223,17 @@ class RegisterInterface:
 
 
     def register_network_node(self, node_id):
-        if self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}'):
-            if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-                raise Exception("E2 Node already registered")
-        self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id))
-        self.redis_db.set(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}', int(9))
+        """Add the node to the registered nodes and start its liveness counter."""
+        node = int(node_id)
+        if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', node):
+            # Registered already (it restarted, or was unregistered and came back): clear its
+            # measurements and controls, which it sends again next.
+            print(f"E2 Node {node} already registered: registering it again")
+            self.redis_db.delete(f'{self.network_node_namespace}:{self.network_node_pm_list}:{node}',
+                                 f'{self.network_node_namespace}:{self.network_node_ctrl_list}:{node}',
+                                 f'{self.network_node_namespace}:{self.network_node_capabilities}:{node}')
+        self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_list}', node)
+        self.redis_db.set(f'{self.network_node_namespace}:{self.network_node_list}:{node}', REGISTER_CHECKS)
         # print(self.redis_db.smembers(f'{self.ai_app_namespace}:{self.ai_apps_list}'))
         # if int(node_id) in self.registered_cells:
         #     raise Exception("E2 Node already registered")
@@ -257,32 +266,27 @@ class RegisterInterface:
 
 
     def alive_network_node_update(self, node_id):
-        if self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}'):
-            # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
-            alive_value = int(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}'))
-            alive_value = 3
-            self.redis_db.set(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}', alive_value)
-            # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-            #     raise Exception("E2 Node already registered")
-        else:
+        key = f'{self.network_node_namespace}:{self.network_node_list}:{int(node_id)}'
+        # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
+        if not self.redis_db.set(key, ALIVE_CHECKS, xx=True):  # only if it is registered
             raise Exception("E2 Node was not registered")
+        # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
+        #     raise Exception("E2 Node already registered")
 
     def check_if_network_node_is_alive(self, node_id):
         # print("Checking if e2 ", node_id, "is alive\n")
-        if self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}'):
-            # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
-            alive_value = int(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}'))
-            alive_value -= 1
-            if alive_value < 0:
-                self.redis_db.delete(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')
-                self.redis_db.srem(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id))
-                raise Exception("E2 node is not available! UNREGISTERING: " + str(node_id))
-            else:
-                self.redis_db.set(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}', alive_value)
-            # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-            #     raise Exception("E2 Node already registered")
-        else:
+        key = f'{self.network_node_namespace}:{self.network_node_list}:{int(node_id)}'
+        # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
+        # Only this thread deletes the counter, so it is still there for the DECR (which, on a
+        # missing key, would create one at -1).
+        if not self.redis_db.exists(key):
             raise Exception("E2 node: " + str(node_id) + " is not registered!")
+        if self.redis_db.decr(key) < 0:
+            self.redis_db.delete(key)
+            self.redis_db.srem(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id))
+            raise Exception("E2 node is not available! UNREGISTERING: " + str(node_id))
+        # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
+        #     raise Exception("E2 Node already registered")
 
 
     # def __del__(self):

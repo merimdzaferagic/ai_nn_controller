@@ -9,3 +9,6 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "controller_components", "ai_nn_controller"))
+# controlled_entity from its source too, not an installed copy (after ai_nn_controller,
+# whose project folder has the same name as its package)
+sys.path.insert(1, os.path.join(ROOT, "controller_components"))
