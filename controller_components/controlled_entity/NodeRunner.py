@@ -36,6 +36,7 @@ class NodeRunner:
         self.node.config = self.config
 
         self.max_pending_commands = max(1, int(os.getenv("NODE_MAX_PENDING_COMMANDS", "200")))
+        self.register_timeout_s = float(os.getenv("NODE_REGISTER_TIMEOUT", "3"))
         self.seen_idempotency = OrderedDict()
         self.idempotency_lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -55,12 +56,26 @@ class NodeRunner:
 
     def _connect_to_register(self):
         self.registration_handle = self.context.socket(zmq.REQ)
+        self.registration_handle.setsockopt(zmq.LINGER, 0)
         self.registration_handle.connect(self.register_socket)
 
     def _send_msg(self, msg):
-        self.registration_handle.send(json.dumps(msg).encode("utf-8"))
+        self.last_request = json.dumps(msg).encode("utf-8")
+        self.registration_handle.send(self.last_request)
 
     def _read_msg(self):
+        """The register's answer to the last request, or {} if the node stops meanwhile.
+        If no answer is received within register_timeout_s, the
+        request goes again, on a new socket.
+        """
+        timeout_ms = int(self.register_timeout_s * 1000)
+        while not self.registration_handle.poll(timeout_ms, zmq.POLLIN):
+            if self.stop_event.is_set():
+                return {}
+            print(f"[REGISTER] No answer in {self.register_timeout_s:g} s: sending the request again")
+            self.registration_handle.close(0)
+            self._connect_to_register()
+            self.registration_handle.send(self.last_request)
         recv_msg = self.registration_handle.recv()
         return json.loads(recv_msg.decode("utf-8"))
 
