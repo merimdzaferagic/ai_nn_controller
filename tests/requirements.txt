@@ -1,0 +1,2 @@
+# Additional test dependency for the Redis liveness contracts
+fakeredis==2.42.0

@@ -72,11 +72,12 @@ def handle_ai_app_msg(handler, msg):
 
 
 def handle_network_node_msg(handler, msg):
+    instance = msg.get("registration_instance")
     # register network_node node on near-RT ric and share information about available PMs and CTRL
     if msg['msg_type'] == 'register':
         print("REGISTER network_node node: ", msg['node_id'])
         try:
-            handler.register_network_node(msg['node_id'])
+            handler.register_network_node(msg['node_id'], instance)
             # create ack msg
             ack_msg = messages.network_node_registration_ack.copy()
             ack_msg['node_id'] = AIC_ID
@@ -95,7 +96,7 @@ def handle_network_node_msg(handler, msg):
         print("Network Nodes sharing available PMs")
         print("pm_availability", msg['node_id'], msg['available_pms'])
         try:
-            handler.register_available_pms(msg['node_id'], msg['available_pms'])
+            handler.register_available_pms(msg['node_id'], msg['available_pms'], instance)
             ack_msg = messages.network_node_pm_availability_ack.copy()
             ack_msg['node_id'] = AIC_ID
             ack_msg['databus_ip'] = handler.config['databus_ip_address']
@@ -113,7 +114,7 @@ def handle_network_node_msg(handler, msg):
         print("Network Nodes sharing available Control Functions")
         print("ctrl_availability", msg['node_id'], msg['available_ctrls'])
         try:
-            handler.register_available_ctrls(msg['node_id'], msg['available_ctrls'], msg.get('capability_metadata'))
+            handler.register_available_ctrls(msg['node_id'], msg['available_ctrls'], msg.get('capability_metadata'), instance)
             ack_msg = messages.network_node_ctrl_availability_ack.copy()
             ack_msg['node_id'] = AIC_ID
             handler.send_msg(ack_msg)
@@ -126,7 +127,7 @@ def handle_network_node_msg(handler, msg):
     elif msg['msg_type'] == 'alive':
         print("Alive msg received from: ", msg['node_id'])
         try:
-            handler.alive_network_node_update(msg['node_id'])
+            handler.alive_network_node_update(msg['node_id'], instance)
             # handler.register_network_node(msg['node_id'])
             # create ack msg
             ack_msg = messages.network_node_alive_ack.copy()
@@ -168,11 +169,18 @@ def handle_msgs():
 def check_network_nodes_status():
     while True:
         try:
-            for node_id in register.get_network_nodes():
-                register.check_if_network_node_is_alive(node_id)
-            sleep(2)
+            nodes = register.get_network_nodes()
         except Exception as e:
             print(e)
+            nodes = []
+        # Errors are caught per node, so one node's error neither skips the other nodes nor the
+        # sleep (a pass without it would count every node down twice).
+        for node_id in nodes:
+            try:
+                register.check_if_network_node_is_alive(node_id)
+            except Exception as e:
+                print(e)
+        sleep(2)
 
 
 if __name__=="__main__":
