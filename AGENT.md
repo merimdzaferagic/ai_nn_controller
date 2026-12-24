@@ -623,6 +623,32 @@ A network node is a Python process that connects to real or simulated equipment,
 periodically polls measurements, and optionally handles commands. It uses the
 `controlled_entity` package, which handles all ZMQ plumbing automatically.
 
+### Updating existing network nodes
+
+Standard `NodeRunner` adapters usually need no code changes. In simulated fixtures,
+the updated register accepted legacy registrations and heartbeats. Legacy runners
+lack the new retry and recovery behavior. Mixed versions have only been tested
+in simulation, with no physical equipment validation.
+
+1. Upgrade the register first. An older register may reject a retried initial
+   registration as a duplicate if the first reply was lost.
+2. Update one node at a time from the same approved revision. Rebuild its existing
+   Docker image from the repository root as in Step 4, or run
+   `python -m pip install ./controller_components/controlled_entity` from that
+   root in the node's Python environment. Keep the previous image or package.
+3. Preserve `node.conf` and verify the unique `node_id`. Stop the old process and
+   wait for its registration to expire before reusing the ID. Restart the node
+   if the broker address changes. Existing sockets do not migrate.
+4. Verify registration, fresh telemetry and command acknowledgments where supported
+   before continuing. If checks fail, pause the rollout and restore the previous
+   image or package and configuration, observing the same ID expiry rule.
+
+`NODE_REGISTER_TIMEOUT` sets the wait per reply in seconds (default `3`, finite
+and positive). The runner retries on timeout and polls in intervals of at most
+100 ms to check for cancellation. It sets the optional `registration_instance`
+field internally to correlate retries. It is not a credential. Adapters should
+leave it unset.
+
 ### Step 1 — Create the directory
 
 ```
