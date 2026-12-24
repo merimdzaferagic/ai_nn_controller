@@ -10,7 +10,7 @@ alive refused with "E2 Node was not registered", and the node never registered a
 
 from __future__ import annotations
 
-import fnmatch
+import fakeredis
 import sys
 from pathlib import Path
 
@@ -25,59 +25,9 @@ pytest.importorskip("zmq")
 from controlled_entity import NodeRunner  # noqa: E402
 
 
-class _Redis:
-    """The Redis commands the register uses, in memory. ``after`` runs once a command that
-    reads a counter (GET, DECR) has run: what another thread may do at that moment."""
-
-    def __init__(self):
-        self.data, self.after = {}, None
-
-    def _then(self, value):
-        after, self.after = self.after, None  # not again from within it
-        if after is not None:
-            after()
-            self.after = after
-        return value
-
-    def exists(self, *keys):
-        return sum(k in self.data for k in keys)
-
-    def get(self, key):
-        value = self.data.get(key)
-        return self._then(None if value is None else str(value))
-
-    def set(self, key, value, xx=False):
-        if xx and key not in self.data:
-            return None
-        self.data[key] = int(value) if str(value).lstrip("-").isdigit() else value
-        return True
-
-    def decr(self, key):
-        self.data[key] = int(self.data.get(key, 0)) - 1
-        return self._then(self.data[key])
-
-    def delete(self, *keys):
-        return sum(self.data.pop(k, None) is not None for k in keys)
-
-    def sadd(self, key, *members):
-        self.data.setdefault(key, set()).update(str(m) for m in members)
-
-    def srem(self, key, *members):
-        self.data.get(key, set()).difference_update(str(m) for m in members)
-
-    def sismember(self, key, member):
-        return str(member) in self.data.get(key, set())
-
-    def smembers(self, key):
-        return set(self.data.get(key, set()))
-
-    def keys(self, pattern):
-        return [k for k in self.data if fnmatch.fnmatchcase(k, pattern)]
-
-
 def _register():
     register = RegisterInterface.__new__(RegisterInterface)  # no config, sockets or Redis server
-    register.redis_db = _Redis()
+    register.redis_db = fakeredis.FakeRedis(decode_responses=True)
     register.network_node_namespace, register.network_node_list = "network_nodes", "network_node_list"
     register.network_node_pm_list, register.network_node_ctrl_list = "network_node_pm_list", "network_node_ctrl_list"
     register.network_node_capabilities = "network_node_capabilities"
@@ -88,10 +38,27 @@ def test_an_alive_that_comes_while_a_check_runs_is_never_lost():
     register = _register()
     register.register_network_node(102)
     register.alive_network_node_update(102)
-    # The worst phase: every check, the alive comes just after the check read the counter
-    register.redis_db.after = lambda: register.alive_network_node_update(102)
-    for _ in range(4 * ALIVE_CHECKS):
-        register.check_if_network_node_is_alive(102)
+    _, counter, _, _ = register._node_keys(102)
+    db = register.redis_db
+    db.set(counter, 0)
+    pipeline = db.pipeline
+
+    def intercept(*args, **kwargs):
+        tx = pipeline(*args, **kwargs)
+        execute = tx.execute
+
+        def renew_then_execute():
+            db.pipeline = pipeline
+            tx.execute = execute
+            register.alive_network_node_update(102)
+            return execute()
+
+        tx.execute = renew_then_execute
+        return tx
+
+    db.pipeline = intercept
+    register.check_if_network_node_is_alive(102)
+    assert int(db.get(counter)) == ALIVE_CHECKS - 1
     assert register.get_network_nodes() == ["102"]
 
 
@@ -106,23 +73,35 @@ def test_a_node_that_stops_sending_alives_is_unregistered_and_its_alives_refused
     assert register.get_network_nodes() == []
     with pytest.raises(Exception, match="E2 Node was not registered"):
         register.alive_network_node_update(102)
-    assert "network_nodes:network_node_list:102" not in register.redis_db.data  # no counter left behind
+    assert "network_nodes:network_node_list:102" not in register.redis_db  # no counter left behind
 
 
-def test_a_registered_node_may_register_again_and_sends_its_capabilities_afresh():
+def test_only_same_instance_can_repeat_and_expiry_cleans_metadata():
     register = _register()
-    register.register_network_node(101)
-    register.register_available_pms(101, ["cells", "ues"])
-    register.register_available_ctrls(101, ["READ"])
-    register.register_network_node(101)  # it restarted before its old entry timed out
-    assert register.get_network_nodes() == ["101"]
-    assert register.get_list_of_pm() == {} and register.get_list_of_ctrl() == {}
-    register.register_available_pms(101, ["cells"])
+    register.register_network_node(101, "one")
+    register.register_available_pms(101, ["cells"], "one")
+    register.register_available_ctrls(101, ["READ"], {"test": True}, "one")
+    register.register_network_node(101, "one")
+    for other in (None, "two"):
+        with pytest.raises(Exception, match="already registered"):
+            register.register_network_node(101, other)
+        with pytest.raises(Exception, match="was not registered"):
+            register.alive_network_node_update(101, other)
     assert register.get_list_of_pm() == {101: ["cells"]}
+    register.alive_network_node_update(101, "one")
+    for _ in range(ALIVE_CHECKS):
+        register.check_if_network_node_is_alive(101)
+    with pytest.raises(Exception, match="UNREGISTERING"):
+        register.check_if_network_node_is_alive(101)
+    assert not register.redis_db.keys("*")
+    register.register_network_node(101)
+    with pytest.raises(Exception, match="already registered"):
+        register.register_network_node(101)
 
 
 def test_a_node_whose_alive_is_refused_registers_again():
     runner = NodeRunner.__new__(NodeRunner)  # no sockets
+    runner._registration_pending = False
     runner.node_id = 102
     sent, replies = [], [{"msg_type": "err_msg", "msg_content": "E2 Node was not registered"}]
     runner._send_msg = sent.append
@@ -135,3 +114,17 @@ def test_a_node_whose_alive_is_refused_registers_again():
     assert sent[0]["msg_type"] == "alive" and again == ["register", "pms", "ctrls"]
     runner._send_alive()  # accepted: nothing more
     assert again == ["register", "pms", "ctrls"]
+
+
+def test_incomplete_registration_retries_before_next_alive():
+    runner = NodeRunner.__new__(NodeRunner)
+    runner._registration_pending = True
+    calls = []
+    runner._register = lambda: calls.append("register")
+    runner._register_pms = lambda: calls.append("pm")
+    runner._register_ctrls = lambda: (_ for _ in ()).throw(RuntimeError("lost"))
+    runner._send_alive()
+    runner._register_ctrls = lambda: calls.append("ctrl")
+    runner._send_alive()
+    assert calls == ["register", "pm", "register", "pm", "ctrl"]
+    assert not runner._registration_pending

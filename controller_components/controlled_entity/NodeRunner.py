@@ -5,6 +5,7 @@
 # - under a commercial licence (contact infoknex@tcd.ie)
 
 import json
+import math
 import os
 import signal
 import threading
@@ -19,6 +20,21 @@ from .config import NodeConfig, vprint
 from .CommandOutcome import CommandOutcome
 from .decorators.node import get_registered_node
 from .parse_config import parse_config
+
+
+class RegistrationExpired(RuntimeError):
+    """The register lost the node between registration steps."""
+
+
+class RegistrationCancelled(Exception):
+    """Stop the registration exchange without treating cancellation as an ACK."""
+
+
+def _register_timeout():
+    seconds = float(os.getenv("NODE_REGISTER_TIMEOUT", "3"))
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("NODE_REGISTER_TIMEOUT must be finite and positive")
+    return seconds
 
 
 class NodeRunner:
@@ -36,7 +52,9 @@ class NodeRunner:
         self.node.config = self.config
 
         self.max_pending_commands = max(1, int(os.getenv("NODE_MAX_PENDING_COMMANDS", "200")))
-        self.register_timeout_s = float(os.getenv("NODE_REGISTER_TIMEOUT", "3"))
+        self.register_timeout_s = _register_timeout()
+        self._registration_pending = False
+        self.registration_instance = uuid.uuid4().hex
         self.seen_idempotency = OrderedDict()
         self.idempotency_lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -60,24 +78,31 @@ class NodeRunner:
         self.registration_handle.connect(self.register_socket)
 
     def _send_msg(self, msg):
+        if self.stop_event.is_set():
+            raise RegistrationCancelled
+        msg["registration_instance"] = self.registration_instance
         self.last_request = json.dumps(msg).encode("utf-8")
         self.registration_handle.send(self.last_request)
 
     def _read_msg(self):
-        """The register's answer to the last request, or {} if the node stops meanwhile.
-        If no answer is received within register_timeout_s, the
-        request goes again, on a new socket.
-        """
-        timeout_ms = int(self.register_timeout_s * 1000)
-        while not self.registration_handle.poll(timeout_ms, zmq.POLLIN):
-            if self.stop_event.is_set():
-                return {}
-            print(f"[REGISTER] No answer in {self.register_timeout_s:g} s: sending the request again")
-            self.registration_handle.close(0)
-            self._connect_to_register()
-            self.registration_handle.send(self.last_request)
-        recv_msg = self.registration_handle.recv()
-        return json.loads(recv_msg.decode("utf-8"))
+        """Retry the same request on a fresh REQ socket until stopped."""
+        deadline = time.monotonic() + max(0.001, self.register_timeout_s)
+        while not self.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.registration_handle.close(0)
+                self._connect_to_register()
+                self.registration_handle.send(self.last_request)
+                deadline = time.monotonic() + max(0.001, self.register_timeout_s)
+                continue
+            if self.registration_handle.poll(math.ceil(min(remaining, 0.1) * 1000), zmq.POLLIN):
+                reply = self.registration_handle.recv_json()
+                if self.stop_event.is_set():
+                    break
+                if not isinstance(reply, dict) or reply.get("msg_type") not in ("ack", "err_msg"):
+                    raise RuntimeError("Invalid register response")
+                return reply
+        raise RegistrationCancelled
 
     def _register(self):
         msg = messages.register_node.copy()
@@ -100,9 +125,22 @@ class NodeRunner:
         self._send_msg(msg)
         response = self._read_msg()
         if response.get("msg_type") == "err_msg":
+            if response.get("msg_content") in ("E2 Node was not registered", "E2 node not registered"):
+                raise RegistrationExpired(response["msg_content"])
             raise RuntimeError(f"PM registration failed: {response.get('msg_content')}")
 
-        self.databus_ip = response.get("databus_ip")
+        host = response.get("databus_ip")
+        required = ["send_pm_port"]
+        if self.node.available_controls:
+            required.append("recv_command_port")
+            if getattr(self.node, "command_acknowledgments", False):
+                required.append("send_command_result_port")
+        if not isinstance(host, str) or not host.strip() or any(
+            not str(response.get(key)).isdecimal() or not 1 <= int(response[key]) <= 65535
+            for key in required
+        ):
+            raise RuntimeError("Invalid broker configuration")
+        self.databus_ip = host
         self.send_pm_port = response.get("send_pm_port")
         self.command_port = response.get("recv_command_port")
         self.command_result_port = response.get("send_command_result_port")
@@ -123,6 +161,8 @@ class NodeRunner:
         self._send_msg(msg)
         response = self._read_msg()
         if response.get("msg_type") == "err_msg":
+            if response.get("msg_content") in ("E2 Node was not registered", "E2 node not registered"):
+                raise RegistrationExpired(response["msg_content"])
             raise RuntimeError(f"Ctrl registration failed: {response.get('msg_content')}")
 
     def _connect_to_databus(self):
@@ -159,21 +199,23 @@ class NodeRunner:
         self.command_result_pusher.send_string(f"{self.node_id};{json.dumps(result)}")
 
     def _send_alive(self):
-        msg = messages.alive.copy()
-        msg["node_id"] = self.node_id
-        self._send_msg(msg)
-        response = self._read_msg()
-        if response.get("msg_type") == "err_msg":
-            # The register unregistered this node (it missed alives, or the register lost
-            # its state): register again, with the same measurements and controls. Its
-            # sockets to the databus stay as they are.
-            print(f"[ALIVE] Refused ({response.get('msg_content')}): registering again")
-            try:
-                self._register()
-                self._register_pms()
-                self._register_ctrls()
-            except RuntimeError as e:
-                print(f"[ALIVE] Registering again failed, retrying at the next alive: {e}")
+        if not self._registration_pending:
+            msg = messages.alive.copy()
+            msg["node_id"] = self.node_id
+            self._send_msg(msg)
+            if self._read_msg().get("msg_type") != "err_msg":
+                return
+        try:
+            self._register_all()
+        except RuntimeError as exc:
+            print(f"[ALIVE] Registration incomplete, retrying next interval: {exc}")
+
+    def _register_all(self):
+        self._registration_pending = True
+        self._register()
+        self._register_pms()
+        self._register_ctrls()
+        self._registration_pending = False
 
     def _build_measurement_payload(self, measurements: dict) -> str:
         """Serialize a measurements dict to the v2 wire-format JSON string."""
@@ -286,9 +328,14 @@ class NodeRunner:
     def run(self):
         try:
             self._connect_to_register()
-            self._register()
-            self._register_pms()
-            self._register_ctrls()
+            while not self.stop_event.is_set():
+                try:
+                    self._register_all()
+                    break
+                except RegistrationExpired:
+                    self.stop_event.wait(self.alive_interval)
+            if self.stop_event.is_set():
+                return
             self._connect_to_databus()
             self._setup_command_listener()
             self.node.setup()
@@ -297,10 +344,9 @@ class NodeRunner:
             if self.node.available_controls and self.command_port:
                 threading.Thread(target=self._command_loop, daemon=True).start()
 
-            while not self.stop_event.is_set():
-                time.sleep(self.alive_interval)
+            while not self.stop_event.wait(self.alive_interval):
                 self._send_alive()
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, RegistrationCancelled):
             pass
         finally:
             self.shutdown()

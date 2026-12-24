@@ -222,41 +222,62 @@ class RegisterInterface:
         self.redis_db.set(f'{self.ai_app_namespace}:{self.ai_apps_info_list}:{int(node_id)}', json.dumps(ai_app_info))
 
 
-    def register_network_node(self, node_id):
-        """Add the node to the registered nodes and start its liveness counter."""
+    def _node_keys(self, node_id):
+        prefix = self.network_node_namespace
+        members = f"{prefix}:{self.network_node_list}"
+        counter = f"{members}:{int(node_id)}"
+        metadata = tuple(f"{prefix}:{name}:{int(node_id)}" for name in (
+            self.network_node_pm_list, self.network_node_ctrl_list, self.network_node_capabilities
+        ))
+        return members, counter, counter + ":instance", metadata
+
+    def register_network_node(self, node_id, instance=None):
+        members, counter, owner, metadata = self._node_keys(node_id)
         node = int(node_id)
-        if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', node):
-            # Registered already (it restarted, or was unregistered and came back): clear its
-            # measurements and controls, which it sends again next.
-            print(f"E2 Node {node} already registered: registering it again")
-            self.redis_db.delete(f'{self.network_node_namespace}:{self.network_node_pm_list}:{node}',
-                                 f'{self.network_node_namespace}:{self.network_node_ctrl_list}:{node}',
-                                 f'{self.network_node_namespace}:{self.network_node_capabilities}:{node}')
-        self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_list}', node)
-        self.redis_db.set(f'{self.network_node_namespace}:{self.network_node_list}:{node}', REGISTER_CHECKS)
-        # print(self.redis_db.smembers(f'{self.ai_app_namespace}:{self.ai_apps_list}'))
-        # if int(node_id) in self.registered_cells:
-        #     raise Exception("E2 Node already registered")
-        # self.registered_cells.append(int(node_id))
+        if instance is not None and (not isinstance(instance, str) or not instance):
+            raise ValueError("Invalid registration instance")
 
-    def register_available_pms(self, node_id, available_pms):
-        if not self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}') or not self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-            raise Exception("E2 node not registered")
-        # if int(node_id) not in self.registered_cells:
-        #     raise Exception("E2 node not registered")
-        self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_pm_list}:{int(node_id)}', *available_pms)
+        def register(tx):
+            live = tx.sismember(members, node) and tx.exists(counter)
+            if live and (not instance or tx.get(owner) != instance):
+                raise Exception("E2 Node already registered")
+            tx.multi()
+            if not live:
+                tx.delete(owner, *metadata)
+                tx.sadd(members, node)
+                if instance:
+                    tx.set(owner, instance)
+            tx.set(counter, REGISTER_CHECKS)
 
-        # self.registered_cells_pm[int(node_id)] = available_pms
+        self.redis_db.transaction(register, members, counter, owner)
 
-    def register_available_ctrls(self, node_id, available_ctrls, capability_metadata=None):
-        """Register available control functions for a network node."""
-        if not self.redis_db.exists(f'{self.network_node_namespace}:{self.network_node_list}') or not self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-            raise Exception("E2 node not registered")
-        self.redis_db.sadd(f'{self.network_node_namespace}:{self.network_node_ctrl_list}:{int(node_id)}', *available_ctrls)
-        self.redis_db.set(
-            f'{self.network_node_namespace}:{self.network_node_capabilities}:{int(node_id)}',
-            json.dumps(capability_metadata or {}),
-        )
+    def _update_node(self, node_id, instance, update):
+        members, counter, owner, metadata = self._node_keys(node_id)
+
+        def apply(tx):
+            if (not tx.sismember(members, int(node_id)) or not tx.exists(counter)
+                    or tx.get(owner) != instance):
+                raise Exception("E2 Node was not registered")
+            tx.multi()
+            update(tx, counter, *metadata)
+
+        self.redis_db.transaction(apply, members, counter, owner)
+
+    def register_available_pms(self, node_id, available_pms, instance=None):
+        def publish(tx, counter, pms, controls, capabilities):
+            if available_pms:
+                tx.sadd(pms, *available_pms)
+            tx.set(counter, REGISTER_CHECKS)
+
+        self._update_node(node_id, instance, publish)
+
+    def register_available_ctrls(self, node_id, available_ctrls, capability_metadata=None, instance=None):
+        def publish(tx, counter, pms, controls, capabilities):
+            if available_ctrls:
+                tx.sadd(controls, *available_ctrls)
+            tx.set(capabilities, json.dumps(capability_metadata or {}))
+
+        self._update_node(node_id, instance, publish)
 
     def send_command(self, msg):
         self.consumer.send(msg)
@@ -265,29 +286,25 @@ class RegisterInterface:
         print("Command sent")
 
 
-    def alive_network_node_update(self, node_id):
-        key = f'{self.network_node_namespace}:{self.network_node_list}:{int(node_id)}'
-        # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
-        if not self.redis_db.set(key, ALIVE_CHECKS, xx=True):  # only if it is registered
-            raise Exception("E2 Node was not registered")
-        # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-        #     raise Exception("E2 Node already registered")
+    def alive_network_node_update(self, node_id, instance=None):
+        self._update_node(node_id, instance, lambda tx, key, *_: tx.set(key, ALIVE_CHECKS))
 
     def check_if_network_node_is_alive(self, node_id):
-        # print("Checking if e2 ", node_id, "is alive\n")
-        key = f'{self.network_node_namespace}:{self.network_node_list}:{int(node_id)}'
-        # print(str(self.redis_db.get(f'{self.network_node_namespace}:{self.network_node_list}:{str(int(node_id))}')))
-        # Only this thread deletes the counter, so it is still there for the DECR (which, on a
-        # missing key, would create one at -1).
-        if not self.redis_db.exists(key):
-            raise Exception("E2 node: " + str(node_id) + " is not registered!")
-        if self.redis_db.decr(key) < 0:
-            self.redis_db.delete(key)
-            self.redis_db.srem(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id))
-            raise Exception("E2 node is not available! UNREGISTERING: " + str(node_id))
-        # if self.redis_db.sismember(f'{self.network_node_namespace}:{self.network_node_list}', int(node_id)):
-        #     raise Exception("E2 Node already registered")
+        members, counter, owner, metadata = self._node_keys(node_id)
 
+        def check(tx):
+            remaining = tx.get(counter)
+            tx.multi()
+            if remaining is None or int(remaining) <= 0:
+                tx.srem(members, int(node_id))
+                tx.delete(counter, owner, *metadata)
+                return True
+            tx.decr(counter)
+            return False
+
+        # WATCH retries the whole decision if renewal or registration won the race.
+        if self.redis_db.transaction(check, members, counter, owner, value_from_callable=True):
+            raise Exception("E2 node is not available! UNREGISTERING: " + str(node_id))
 
     # def __del__(self):
     #     self.producer.close()

@@ -1,79 +1,95 @@
-"""A node's requests to the register (registration, alives) end, even when the register doesn't
-answer them.
-
-A ZeroMQ REQ socket waits for its reply forever. If the register restarts after a request
-reached it, the reply never comes: the node stops sending alives and is unregistered. A
-node also couldn't stop while it waited.
-"""
-
-from __future__ import annotations
+"""Registration retries, cancellation and configuration validation."""
 
 import json
-import socket
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
+import zmq
 
-zmq = pytest.importorskip("zmq")
-
-from controlled_entity import NodeRunner  # noqa: E402
-
-
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _register(context, port):
-    """A register's REP socket, which gives up after 2 s instead of hanging the test."""
-    rep = context.socket(zmq.REP)
-    rep.setsockopt(zmq.RCVTIMEO, 2000)
-    rep.setsockopt(zmq.LINGER, 0)
-    rep.bind(f"tcp://127.0.0.1:{port}")
-    return rep
-
-
-def _node(context, port):
-    runner = NodeRunner.__new__(NodeRunner)  # no config, no registration
-    runner.node_id, runner.context = 3, context
-    runner.register_socket = f"tcp://127.0.0.1:{port}"
-    runner.register_timeout_s = 0.2
-    runner.stop_event = threading.Event()
-    runner._connect_to_register()
-    return runner
+from controlled_entity.NodeRunner import NodeRunner, RegistrationCancelled, _register_timeout
 
 
 @pytest.fixture
-def context():
-    ctx = zmq.Context()
-    yield ctx
-    # Not while a node is still blocked on one of its sockets (the failure these tests catch):
-    # terminating the context would wait for it forever.
-    if threading.active_count() == 1:
-        ctx.destroy(linger=0)
+def exchange():
+    with zmq.Context() as ctx, ctx.socket(zmq.ROUTER) as server:
+        server.setsockopt(zmq.LINGER, 0)
+        server.setsockopt(zmq.RCVTIMEO, 2000)
+        port = server.bind_to_random_port("tcp://127.0.0.1")
+        node = NodeRunner.__new__(NodeRunner)
+        node.node_id, node.context = 3, ctx
+        node.register_socket = f"tcp://127.0.0.1:{port}"
+        node.register_timeout_s = 0.1
+        node.stop_event = threading.Event()
+        node.registration_instance = "runner"
+        node._registration_pending = False
+        node._connect_to_register()
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                try:
+                    yield node, server, pool
+                finally:
+                    node.stop_event.set()
+        finally:
+            node.registration_handle.close(0)
 
 
-def test_a_request_the_register_restarted_before_answering_is_sent_again(context):
-    port = _free_port()
-    first = _register(context, port)
-    node = _node(context, port)
-    alive = threading.Thread(target=node._send_alive, daemon=True)
-    alive.start()
-    assert json.loads(first.recv())["msg_type"] == "alive"
-    first.close(0)  # the register restarts before answering
-
-    second = _register(context, port)
-    assert json.loads(second.recv())["msg_type"] == "alive"  # sent again, to the new register
-    second.send(json.dumps({"msg_type": "ack"}).encode("utf-8"))
-    alive.join(2)
-    assert not alive.is_alive()
+@pytest.mark.parametrize("operation", ["_register", "_send_alive"])
+def test_lost_reply(exchange, operation):
+    node, server, pool = exchange
+    result = pool.submit(getattr(node, operation))
+    first, _, request = server.recv_multipart()
+    second, _, retry = server.recv_multipart()
+    assert first != second and retry == request
+    assert json.loads(retry)["registration_instance"] == "runner"
+    server.send_multipart([second, b"", b'{"msg_type":"ack"}'])
+    result.result(2)
 
 
-def test_a_node_waiting_for_the_register_can_stop(context):
-    node = _node(context, _free_port())  # no register there
-    alive = threading.Thread(target=node._send_alive, daemon=True)
-    alive.start()
+def test_cancel_during_pm(exchange):
+    node, server, pool = exchange
+    node.node = SimpleNamespace(available_measurements=["x"], available_controls=[])
+    node.register_timeout_s = 3600
+    result = pool.submit(node._register_pms)
+    server.recv_multipart()
     node.stop_event.set()
-    alive.join(2)
-    assert not alive.is_alive()
+    with pytest.raises(RegistrationCancelled):
+        result.result(1)
+    assert not hasattr(node, "databus_ip")
+
+
+def test_missing_broker(exchange):
+    node, server, pool = exchange
+    node.node = SimpleNamespace(available_measurements=["x"], available_controls=[])
+    result = pool.submit(node._register_pms)
+    sender, _, _ = server.recv_multipart()
+    server.send_multipart([sender, b"", b'{"msg_type":"ack"}'])
+    with pytest.raises(RuntimeError, match="broker"):
+        result.result(1)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0", "-1", "invalid"])
+def test_timeout(monkeypatch, value):
+    monkeypatch.setenv("NODE_REGISTER_TIMEOUT", value)
+    with pytest.raises(ValueError):
+        _register_timeout()
+
+
+def test_startup_restarts_after_registration_expires(exchange):
+    node, server, pool = exchange
+    node.node = SimpleNamespace(available_measurements=["x"], available_controls=[])
+    node.alive_interval = 0.01
+    node.shutdown = node.stop_event.set
+    node.registration_handle.close(0)
+    result = pool.submit(node.run)
+    for expected in ["register", "pm_availability", "register"]:
+        sender, _, request = server.recv_multipart()
+        assert json.loads(request)["msg_type"] == expected
+        if expected == "pm_availability":
+            reply = {"msg_type": "err_msg", "msg_content": "E2 Node was not registered"}
+        else:
+            reply = {"msg_type": "ack"}
+        server.send_multipart([sender, b"", json.dumps(reply).encode()])
+    node.stop_event.set()
+    result.result(1)
