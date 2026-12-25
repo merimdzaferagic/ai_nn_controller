@@ -1,0 +1,16 @@
+name: aic-orchestrator
+services:
+  agentic_orchestrator:
+    build: .
+    environment:
+      AGENTIC_ORCHESTRATOR_ENABLED: "${AGENTIC_ORCHESTRATOR_ENABLED-false}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
