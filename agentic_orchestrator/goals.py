@@ -1,6 +1,7 @@
 """Process-local advisory goals. No controller, transport or permission checks for tools."""
 
 import re
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from threading import Lock
@@ -127,10 +128,15 @@ class GoalBook:
                        conflicts=tuple(g.record_id for g in peers if g.record_id != key),
                        preferred_id=peers[0].record_id if peers[0].state == "active" else None)
 
+    @contextmanager
+    def _transaction(self):
+        with self._lock:
+            yield self._refresh()
+
     def inspect(self, record_id: str) -> Snapshot:
         _identifier(record_id)
-        with self._lock:
-            return self._view(record_id, self._refresh())
+        with self._transaction() as now:
+            return self._view(record_id, now)
 
     def expire(self, record_id: str) -> Snapshot:
         result = self.inspect(record_id)
@@ -161,8 +167,7 @@ class GoalBook:
                 raise ValueError("expected Proposal")
             goal.validate()
         request = (actor, key, operation, expected, goal)
-        with self._lock:
-            now = self._refresh()
+        with self._transaction() as now:
             if retry in self._retries:
                 if self._retries[retry] != request:
                     raise ValueError("retry ID conflict")
@@ -175,30 +180,34 @@ class GoalBook:
                 if not goal.created_at <= now < goal.expires_at:
                     raise ValueError("outside validity interval")
 
-            if operation == "create":
-                if key in self._records:
-                    raise ValueError("duplicate goal")
-                result = Snapshot(goal, 1)
-            else:
-                current = self._records[key]
-                previous = current.goal
-                if actor != previous.owner:
-                    raise PermissionError("wrong owner")
-                if expected != current.revision:
-                    raise ValueError("revision conflict")
-                if current.terminal_reason:
-                    raise ValueError("terminal goal")
-                if operation == "update":
-                    if (goal.scope != previous.scope or goal.created_at != previous.created_at
-                            or goal.policy_version != previous.policy_version
-                            or goal.lineage_id != previous.lineage_id):
-                        raise ValueError("immutable goal metadata")
-                    if previous.state == "active" and goal.state != "active":
-                        raise ValueError("cannot return to draft")
-                    result = Snapshot(goal, expected + 1)
-                else:
-                    result = self._withdraw(current, operation)
-
-            self._records[key] = result
-            self._retries[retry] = request
+            self._apply(retry, request)
             return self._view(key, now)
+
+    def _apply(self, retry, request):
+        """Reduce an accepted request locally. Never dispatch work here."""
+        actor, key, operation, expected, goal = request
+        if operation == "create":
+            if key in self._records:
+                raise ValueError("duplicate goal")
+            result = Snapshot(goal, 1)
+        else:
+            current = self._records[key]
+            previous = current.goal
+            if actor != previous.owner:
+                raise PermissionError("wrong owner")
+            if expected != current.revision:
+                raise ValueError("revision conflict")
+            if current.terminal_reason:
+                raise ValueError("terminal goal")
+            if operation == "update":
+                if (goal.scope != previous.scope or goal.created_at != previous.created_at
+                        or goal.policy_version != previous.policy_version
+                        or goal.lineage_id != previous.lineage_id):
+                    raise ValueError("immutable goal metadata")
+                if previous.state == "active" and goal.state != "active":
+                    raise ValueError("cannot return to draft")
+                result = Snapshot(goal, expected + 1)
+            else:
+                result = self._withdraw(current, operation)
+        self._records[key] = result
+        self._retries[retry] = request
