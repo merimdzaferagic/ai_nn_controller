@@ -26,6 +26,42 @@ If you use the controller, please cite the [paper](https://arxiv.org/pdf/2606.20
 }
 ```
 
+## Optional Agentic Orchestrator
+
+The stock stack neither builds nor starts this service. It runs in its own
+Compose project as a non-root process with a read-only filesystem and no
+network. It observes only its own lifecycle. It has no controller registration,
+subscriptions, MCP discovery, models, storage, tool calls or commands.
+
+Run these commands from the repository root with Docker Compose v2 on Linux.
+Only the literal value `true` enables the service. An unset flag or `false`
+exits successfully. Any other value, including an empty string, exits with
+code 2. To check explicit OFF without leaving a container behind, run
+
+```sh
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml build
+AGENTIC_ORCHESTRATOR_ENABLED=false docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml run --rm --no-deps agentic_orchestrator
+```
+
+To enable it and check process liveness, run
+
+```sh
+AGENTIC_ORCHESTRATOR_ENABLED=true docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml up -d --build --wait --wait-timeout 60
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml ps
+```
+
+Look for `healthy`. This checks only that PID 1 exists. It says nothing about
+controller readiness or telemetry. Restart keeps the container's existing
+flag. Stop leaves the container available for restart. To disable it, use
+`down` and omit the enable command on subsequent launches. Changing a shell
+variable alone has no effect on a running container.
+
+```sh
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml restart
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml stop
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml down
+```
+
 ## Running the Examples
 
 Two ready-to-run examples are included. Both only require Git, Docker, and Docker Compose.

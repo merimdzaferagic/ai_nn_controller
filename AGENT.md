@@ -26,6 +26,15 @@ developers.
 
 ---
 
+## Standalone Agentic Orchestrator
+
+Keep `agentic_orchestrator/` outside the three extension paths. It is an
+optional process with its own image and Compose project. Do not register it
+as an AicApp, plugin or node, import it from the controller, or add it to the
+stock stack. Preserve the default-off flag and network isolation. Its only
+responsibilities are startup, local liveness and shutdown. See the
+[standalone commands](README.md#optional-agentic-orchestrator).
+
 ## Shared advisory contracts
 
 Extension developers can import passive records from
