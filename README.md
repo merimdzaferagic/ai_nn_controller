@@ -312,6 +312,22 @@ ai_nn_controller decouples application developers from infrastructure concerns. 
 
 ---
 
+### Shared advisory contracts
+
+The framework ships five passive record types in `ai_nn_controller.advisory_contracts`.
+Independent components can exchange goals, evidence references, decisions,
+action proposals and outcomes without installing a plugin. Import the types
+explicitly when needed. The controller does not load them on startup.
+
+```python
+from ai_nn_controller.advisory_contracts import Goal, eligible_for_review
+```
+
+Expired records remain readable for audit. Review checks time, scope and
+evidence where applicable. It never authorizes a command or tool call.
+See the [core API guide](docs/api/ai_nn_controller.rst) for a complete example
+and the version 1.0 validation rules.
+
 ## Project Structure
 
 ```

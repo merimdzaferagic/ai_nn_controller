@@ -1,3 +1,9 @@
+# Copyright (c) 2026 Trinity College Dublin
+#
+# This file is dual-licensed:
+# - under the AGPL (see LICENSE)
+# - under a commercial licence (contact infoknex@tcd.ie)
+
 """Immutable advisory records. No record grants permission to act."""
 
 import re

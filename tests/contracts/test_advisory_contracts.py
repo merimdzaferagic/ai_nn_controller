@@ -1,20 +1,25 @@
-"""Exercise the advisory schemas without installing a runtime plugin."""
+# Copyright (c) 2026 Trinity College Dublin
+#
+# This file is dual-licensed:
+# - under the AGPL (see LICENSE)
+# - under a commercial licence (contact infoknex@tcd.ie)
+
+"""Exercise the shared advisory schemas through the public package."""
 
 import json
-import sys
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "advisory_contracts"))
-try:
-    from advisory_contracts import (
-        ActionIntent, DecisionRecord, EvidenceRef, Goal, Outcome, eligible_for_review,
-    )
-finally:
-    sys.path.pop(0)
+from ai_nn_controller.advisory_contracts import (
+    ActionIntent,
+    DecisionRecord,
+    EvidenceRef,
+    Goal,
+    Outcome,
+    eligible_for_review,
+)
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 COMMON = dict(
