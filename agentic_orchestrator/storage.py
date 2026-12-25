@@ -83,12 +83,26 @@ class FileStore:
             os.close(fd)
 
 
+def _parse_timestamp(text):
+    # fromisoformat drops offsets smaller than one second on Python 3.11.
+    # Version 1 uses isoformat with optional local microseconds and a fixed offset.
+    fraction = ".%f" if text[19:20] == "." else ""
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S" + fraction + "%z")
+
+
+def _format_timestamp(value):
+    text = value.isoformat()
+    if _parse_timestamp(text).isoformat() != text:
+        raise ValueError("timestamp cannot round-trip")
+    return text
+
+
 def _proposal(data):
     if type(data["constraints"]) is not list:
         raise ValueError("invalid constraints")
     goal = Proposal(**dict(data, constraints=tuple(data["constraints"]),
-                           created_at=datetime.fromisoformat(data["created_at"]),
-                           expires_at=datetime.fromisoformat(data["expires_at"])))
+                           created_at=_parse_timestamp(data["created_at"]),
+                           expires_at=_parse_timestamp(data["expires_at"])))
     goal.validate()
     if goal.source not in ("operator", "generated"):
         raise ValueError("invalid source")
@@ -135,7 +149,8 @@ class PersistentGoalBook(GoalBook):
             data = None
             if goal:
                 data = dict(asdict(goal), constraints=list(goal.constraints),
-                            created_at=goal.created_at.isoformat(), expires_at=goal.expires_at.isoformat())
+                            created_at=_format_timestamp(goal.created_at),
+                            expires_at=_format_timestamp(goal.expires_at))
             requests.append([retry, actor, key, operation, expected, data])
         expired = [key for key, r in self._records.items() if r.terminal_reason == "expired"]
         return dict(requests=requests, expired=expired)
