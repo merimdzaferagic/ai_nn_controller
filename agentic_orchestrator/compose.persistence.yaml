@@ -1,0 +1,8 @@
+services:
+  agentic_orchestrator:
+    environment:
+      AGENTIC_ORCHESTRATOR_STORE: /state
+    volumes:
+      - goals:/state
+volumes:
+  goals:

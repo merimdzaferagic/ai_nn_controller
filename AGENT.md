@@ -33,7 +33,10 @@ optional process with its own image and Compose project. Do not register it
 as an AicApp, plugin or node, import it from the controller, or add it to the
 stock stack. Preserve the default-off flag and network isolation. Its
 responsibilities include startup, local liveness, shutdown and an in-process
-advisory goal lifecycle. Keep goal metadata outside the shared schema. See the
+advisory goal lifecycle. Keep goal metadata outside the shared schema.
+Durability is opt-in via the standalone storage adapter and dedicated
+volume. Preserve atomic revision and retry recovery. Never derive authority
+from a checkpoint, resume actions or use registration Redis for goals. See the
 [standalone commands](README.md#optional-agentic-orchestrator).
 
 ## Shared advisory contracts
