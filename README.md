@@ -30,8 +30,9 @@ If you use the controller, please cite the [paper](https://arxiv.org/pdf/2606.20
 
 The stock stack neither builds nor starts this service. It runs in its own
 Compose project as a non-root process with a read-only filesystem and no
-network. It observes only its own lifecycle. It has no controller registration,
-subscriptions, MCP discovery, models, storage, tool calls or commands.
+network. The entry point observes only its own lifecycle. It has no controller registration,
+subscriptions, MCP discovery, models, persistent storage, tool calls or commands.
+The image also includes an [in-process advisory goal interface](agentic_orchestrator/README.md).
 
 Run these commands from the repository root with Docker Compose v2 on Linux.
 Only the literal value `true` enables the service. An unset flag or `false`
