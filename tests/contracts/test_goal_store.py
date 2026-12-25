@@ -73,9 +73,10 @@ def test_terminal_state_survives_replacement(tmp_path, reason):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_interrupted_commit(tmp_path, committed):
+@pytest.mark.parametrize("offset", [0, 500, -500])
+def test_interrupted_commit(tmp_path, committed, offset):
     open_book(tmp_path).create("alice", GOAL, "r")
-    change = replace(GOAL, priority=10)
+    change = with_offset(replace(GOAL, priority=10), timedelta(milliseconds=offset))
     pid = os.fork()
     if pid == 0:
         replace_file = os.replace
@@ -123,3 +124,77 @@ def test_invalid_checkpoint_never_reinitialized(tmp_path, damage):
     )
     assert result.returncode == 1 and b"running" not in result.stdout
     assert file.read_bytes() == bad
+
+
+def with_offset(goal, delta):
+    zone = timezone(delta)
+    return replace(goal, created_at=goal.created_at.astimezone(zone),
+                   expires_at=goal.expires_at.astimezone(zone))
+
+
+@pytest.mark.parametrize("delta", [
+    timedelta(milliseconds=500), timedelta(milliseconds=-500),
+    timedelta(microseconds=1), timedelta(microseconds=-1),
+    timedelta(hours=5, minutes=30), timedelta(seconds=-17),
+    timedelta(seconds=13, microseconds=123456),
+])
+def test_v1_offset_recovery_retry_and_exact_expiry(tmp_path, delta):
+    book = open_book(tmp_path)
+    prior = book.create("alice", GOAL, "utc")
+    goal = with_offset(replace(GOAL, record_id="other"), delta)
+    book.create("alice", goal, "other")
+    path = tmp_path / "goals.json"
+    before = path.read_bytes()
+    doc = json.loads(before)
+    assert doc["version"] == 1
+    encoded = doc["payload"]["requests"][1][-1]
+    assert encoded["created_at"] == goal.created_at.isoformat()
+    assert encoded["expires_at"] == goal.expires_at.isoformat()
+
+    restored = open_book(tmp_path, END - timedelta(microseconds=1))
+    assert restored.inspect("g").goal == prior.goal
+    view = restored.create("alice", goal, "other")
+    assert view.revision == 1 and view.terminal_reason is None
+    assert view.goal.created_at.utcoffset() == view.goal.expires_at.utcoffset() == delta
+    assert path.read_bytes() == before
+    expired = open_book(tmp_path, END).create("alice", goal, "other")
+    assert (expired.revision, expired.terminal_reason) == (2, "expired")
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+def test_offset_terminal_retry_survives_restart(tmp_path, revoke):
+    book = open_book(tmp_path)
+    goal = with_offset(GOAL, timedelta(milliseconds=-500))
+    book.create("alice", goal, "c")
+    stopped = book.cancel("alice", "g", 1, "stop", revoke=revoke)
+    assert stopped.terminal_reason == ("revoked" if revoke else "cancelled")
+    restored = open_book(tmp_path, END)
+    assert restored.cancel("alice", "g", 1, "stop", revoke=revoke) == stopped
+    assert restored.create("alice", goal, "c") == stopped
+
+
+@pytest.mark.parametrize("suffix", ["+00:00:00.5", "+00:00:60", "+24:00", "", "Z"])
+def test_noncanonical_or_invalid_v1_offset_preserves_bytes(tmp_path, suffix):
+    open_book(tmp_path).create("alice", GOAL, "r")
+    path = tmp_path / "goals.json"
+    doc = json.loads(path.read_bytes())
+    doc["payload"]["requests"][0][-1]["expires_at"] = "2026-01-01T01:00:00" + suffix
+    payload = json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode()
+    doc["sha256"] = hashlib.sha256(payload).hexdigest()
+    bad = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    path.write_bytes(bad)
+    with pytest.raises(ValueError):
+        open_book(tmp_path)
+    assert path.read_bytes() == bad
+
+
+def test_timestamp_decode_failure_prevents_commit(tmp_path, monkeypatch):
+    from agentic_orchestrator import storage
+
+    book = open_book(tmp_path)
+    path = tmp_path / "goals.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(storage, "_parse_timestamp", lambda text: NOW, raising=False)
+    with pytest.raises(ValueError):
+        book.create("alice", GOAL, "r")
+    assert path.read_bytes() == before
