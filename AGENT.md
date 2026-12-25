@@ -26,6 +26,19 @@ developers.
 
 ---
 
+## Shared advisory contracts
+
+Extension developers can import passive records from
+`ai_nn_controller.advisory_contracts`. These types live in the framework so
+independent consumers can exchange data without installing each other's plugins.
+Keep service integrations in plugins and application behavior in control apps.
+Review eligibility grants no authority to issue a command or invoke a tool.
+
+Only a maintainer-approved change scoped to the shared contract may modify
+its definitions and the packaging needed to distribute them. This exception
+does not authorize changes to controller behavior, startup or protocol code.
+The extension rules above still apply.
+
 ## Repository Layout
 
 ```

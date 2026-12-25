@@ -7,6 +7,66 @@ control-plane half of ai_nn_controller.
 The framework is domain-agnostic and supports any type of network node — optical,
 wireless, RAN, core network, and more.
 
+Shared advisory contracts
+-------------------------
+
+Install the framework from the repository root with
+``python -m pip install ./controller_components/ai_nn_controller``.
+The ``ai_nn_controller.advisory_contracts`` package provides immutable data
+for independent consumers. It requires no plugin registration, service or
+configuration. Import the expected type explicitly when decoding JSON.
+
+.. code-block:: python
+
+   from datetime import datetime, timezone
+
+   from ai_nn_controller.advisory_contracts import Goal, eligible_for_review
+
+   payload = '''{
+     "schema_version": "1.0", "record_id": "goal-1", "state": "active",
+     "environment": "simulation", "resource_id": "node:3",
+     "source": "example", "policy_version": "p1",
+     "correlation_id": "request-1", "lineage_id": "trace-1",
+     "created_at": "2026-01-01T00:00:00Z", "expires_at": "2026-01-01T01:00:00Z",
+     "objective": "Limit variation", "priority": 2,
+     "constraints": ["Maintain coverage"]
+   }'''
+   goal = Goal.model_validate_json(payload)
+   assert Goal.model_validate_json(goal.model_dump_json()) == goal
+   assert eligible_for_review(
+       goal, now=datetime(2026, 1, 1, tzinfo=timezone.utc),
+       environment="simulation", resource_id="node:3",
+   )
+
+All five types require the common identity, source, policy, scope, timestamps
+and correlation fields shown above. Preserve the envelope's ``source``,
+``correlation_id`` and ``lineage_id`` when deriving a record from a message.
+The record version is independent of the transport version. Unknown fields
+and unsupported versions fail validation. Use timestamps with an explicit
+offset and up to six fractional digits. Expiry must follow creation.
+
+* ``Goal`` records an objective, integer priority and explicit constraints.
+  Only an active goal is eligible for review.
+* ``EvidenceRef`` identifies an observation by ``reference``. An unknown
+  observation retains its identity and cannot support a recommendation.
+* ``DecisionRecord`` cites a ``goal_id``, rationale and evidence. Only a
+  recommendation with supporting observations is eligible.
+* ``ActionIntent`` links a proposal to a ``decision_id``. Its sole state is
+  ``proposed``. Text is inert.
+* ``Outcome`` links an assessment to an ``intent_id``. Its state is
+  ``achieved``, ``missed`` or ``unknown``. A transport ACK cannot establish
+  an outcome.
+
+Decisions and outcomes require an explicit ``evidence`` array of EvidenceRef
+records. An empty array records absence. For review, every observation must
+be observed, current and in the requested scope. Unknown outcomes are
+ineligible even with evidence.
+
+Expired records still decode for audit. Review requires a timezone-aware
+clock, matching environment and resource, and a time at or after creation
+and strictly before expiry. It does not resolve references, enforce policy,
+interpret constraints or grant permission to execute a command or tool.
+
 AicApp
 ------
 
