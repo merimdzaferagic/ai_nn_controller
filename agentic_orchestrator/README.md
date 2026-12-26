@@ -511,3 +511,39 @@ local comparison label and provides no authentication.
 Candidate and approval records live only in this session. Each expires
 with the lesson at observation time plus five seconds. Approval never
 renews evidence freshness. The independent evidence ledger is untouched.
+
+### DUMMY skill example for synthetic Amp1
+
+This is a **DUMMY skill, synthetic only**. It is not a production optical
+control skill. Run it explicitly from the repository root with Python 3.11+
+and no third-party packages. Without an option it prints a disabled result.
+
+```sh
+python -S -m agentic_orchestrator.dummy_skill --fixture
+```
+
+The built-in node 3 fixture uses a fixed clock (101), observation time
+100 and expiry 105. Its unitless score of 6 meets a toy cutoff of 5,
+so the advisory says `review`. Lower scores suggest `observe`. The output
+includes a pending candidate, two replay and four holdout results, and
+no guidance. Neither recommendation triggers a tool or changes gain.
+
+To inspect one saved node 3 frame from a read-only dummy broker observer,
+save the raw line beginning with `3;` (no log prefix), then run
+
+```sh
+python -S -m agentic_orchestrator.dummy_skill --stock < amp1.frame
+```
+
+This reads at most 4097 bytes and rejects frames over 4096 bytes. Stock
+Amp1 reports a random target, not a qualified measurement of gain or a
+change. Expect `abstain` with reason `unqualified Amp1 target`. No source
+binding, provenance or validity interval is inferred. A synthetic label
+alone proves nothing. The stock path never creates a lesson and never
+falls back to the built-in fixture.
+
+To adapt the DUMMY example, vary the fixture score from 1 to 10 using
+`replace(SAMPLE, gain=4)` in the example test. For another trusted synthetic
+workflow, define its evidence contract, scope, version and independent
+reference cases together. Keep the input source separate from the
+reviewer. Do not relabel stock frames as trusted evidence.
