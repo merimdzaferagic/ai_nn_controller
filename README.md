@@ -38,6 +38,23 @@ require separate opt-ins. An explicit
 adds a dedicated volume for advisory goals and startup recovery.
 The image also includes an [in-process advisory goal interface](agentic_orchestrator/README.md).
 
+Generated application MCP operations are separate from the Orchestrator’s
+scoped read-only inspection. Neither transport nor tool discovery grants authority.
+See [synthetic evidence](agentic_orchestrator/README.md#evidence-from-the-synthetic-read)
+and the caller-driven local examples for
+[retrieval](agentic_orchestrator/README.md#optional-exact-retrieval),
+[shadow scheduling](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
+[offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
+including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
+The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
+uses a separate network-disabled worker.
+
+Two offline examples at the repository root stay outside the service image.
+Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
+is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
+defaults to off and can change only a toy score with separate fixture approval.
+Neither example enforces operational policy.
+
 Run these commands from the repository root with Docker Compose v2 on Linux.
 Only the literal value `true` enables the service. An unset flag or `false`
 exits successfully. Any other value, including an empty string, exits with
