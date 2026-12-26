@@ -547,3 +547,63 @@ To adapt the DUMMY example, vary the fixture score from 1 to 10 using
 workflow, define its evidence contract, scope, version and independent
 reference cases together. Keep the input source separate from the
 reviewer. Do not relabel stock frames as trusted evidence.
+
+### Optional isolated Amp1 twin
+
+This offline example compares **unitless synthetic scores** for a toy
+Amp1 hypothesis. It accepts no broker frames, device addresses or control
+requests. The default stack and the standalone service start no twins.
+Only the adapter ships in the standalone image. Each experiment runs in
+its own disposable container, on a fresh instance ID. Keep the Docker
+client outside both containers. Do not mount sockets, files or credentials.
+
+From the repository root, with Docker Compose and Python 3 installed,
+run the following in a fresh project. The explicit operator pipeline
+passes a single versioned JSON request and reply via standard I/O.
+The worker requires the exact canonical line emitted by the adapter.
+Both sides read at most 4097 bytes and reject frames over 4096 bytes.
+
+```sh
+orchestrator() {
+  docker compose -p amp1-review -f agentic_orchestrator/compose.yaml "$@"
+}
+AGENTIC_ORCHESTRATOR_ENABLED=true orchestrator up --build -d --wait
+docker build --network none -t amp1-twin:v1 agentic_orchestrator/twin_fixture
+
+adapter() {
+  orchestrator exec -T agentic_orchestrator python -S -m agentic_orchestrator.twin "$@"
+}
+experiment() (
+  id=$(python3 -c 'import uuid; print("twin-" + uuid.uuid4().hex)')
+  adapter request "$id" "$1" |
+    docker run --rm -i --name "$id" --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges amp1-twin:v1 "$id" |
+    adapter review "$id" "$1"
+)
+adapter
+experiment 1
+experiment 2
+orchestrator down
+```
+
+With no arguments the adapter reports disabled. The fixture clock reads
+101 seconds. A local toy calibration at 100 expires at 105. At input 5,
+the synthetic calibration pair (prediction 7, reference 6) gives a one-point
+tolerance for this demonstration. This is no statistical confidence bound.
+The local profile pins the model and configuration bytes by SHA-256,
+the one allowed action and its input range. Revisit the calibration and
+independent reference cases before changing either pin.
+
+| Seed | Hold | Fixed | Prediction | Independent synthetic expectation | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 6 | 5 | 8 | 8 | Hypothetical, review only |
+| 2 | 7 | 5 | 9 | 4 | Abstain despite apparent improvement |
+
+The prediction must agree with the independent fixture within tolerance
+and beat both baselines after subtracting that tolerance. An empty reply
+or mismatched instance also yields abstention. Check Docker errors
+separately. Discard interrupted experiments and use a new ID on retry.
+There is no persisted state. The caller must enforce one use per ID.
+IDs and digests correlate trusted local fixtures and provide no sender
+authentication. Never import these results as observations, physical
+validation or authorization to act.
