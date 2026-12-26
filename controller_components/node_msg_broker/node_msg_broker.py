@@ -14,6 +14,7 @@ Each message format: "topic;{json_payload}" where topic is the node_id.
 import zmq
 import time
 import threading
+import signal
 import sys
 
 
@@ -58,14 +59,16 @@ class UnifiedMeasurementBroker:
         print(f"[MEAS-BROKER] Ready - receiving on port {recv_port}, publishing on port {send_port}")
         sys.stdout.flush()
 
-    def run(self):
+    def run(self, stop=None):
         """Receive messages from nodes and forward to aic_apps."""
         print(f"[MEAS-BROKER] Starting message forwarding...")
         sys.stdout.flush()
         msg_count = 0
 
-        while True:
+        while stop is None or not stop.is_set():
             try:
+                if not self.recv_socket.poll(100):
+                    continue
                 # Receive from any node (blocking)
                 msg = self.recv_socket.recv_string()
                 msg_count += 1
@@ -110,14 +113,16 @@ class CommandBroker:
         print(f"[CMD-BROKER] Ready - receiving on port {recv_port}, publishing on port {send_port}")
         sys.stdout.flush()
 
-    def run(self):
+    def run(self, stop=None):
         """Forward commands from aic_app to nodes"""
         print("[CMD-BROKER] Starting command forwarding...")
         sys.stdout.flush()
         cmd_count = 0
 
-        while True:
+        while stop is None or not stop.is_set():
             try:
+                if not self.recv_socket.poll(100):
+                    continue
                 # Receive from aic_app (blocking)
                 msg = self.recv_socket.recv_string()
                 cmd_count += 1
@@ -142,6 +147,9 @@ class CommandResultBroker(CommandBroker):
 
 
 def main():
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
     context = zmq.Context()
     print("[MAIN] ZMQ Broker starting...")
     sys.stdout.flush()
@@ -158,14 +166,11 @@ def main():
     cmd_broker = CommandBroker(context, recv_port=5556, send_port=5557)
     result_broker = CommandResultBroker(context, recv_port=5564, send_port=5565)
 
-    # Start measurement broker in separate thread
-    meas_thread = threading.Thread(target=meas_broker.run, daemon=True)
-    meas_thread.start()
-
-    # Start command broker in separate thread
-    cmd_thread = threading.Thread(target=cmd_broker.run, daemon=True)
-    cmd_thread.start()
-    threading.Thread(target=result_broker.run, daemon=True).start()
+    brokers = (meas_broker, cmd_broker, result_broker)
+    workers = [threading.Thread(target=broker.run, args=(stop,), daemon=True)
+               for broker in brokers]
+    for worker in workers:
+        worker.start()
 
     print("[MAIN] Broker running. Press Ctrl+C to stop.")
     print("[MAIN] Nodes PUSH measurements to port 5555")
@@ -175,15 +180,16 @@ def main():
     print("[MAIN] Nodes PUSH command results to port 5564; broker PUBLISHes on 5565")
     sys.stdout.flush()
 
-    # Keep main thread alive
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print("[MAIN] Shutting down...")
-        sys.stdout.flush()
-        context.term()
-        sys.exit(0)
+    while not stop.is_set():
+        time.sleep(0.1)
+    for worker in workers:
+        worker.join(1)
+        if worker.is_alive():
+            raise RuntimeError("Broker worker did not stop")
+    for broker in brokers:
+        broker.recv_socket.close(0)
+        broker.send_socket.close(0)
+    context.term()
 
 
 if __name__ == "__main__":

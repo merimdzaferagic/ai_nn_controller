@@ -34,6 +34,21 @@ from .safety import SafetyPolicyEngine
 
 
 class AicController:
+    # Serialize startup with shutdown, including the API background startup.
+    @property
+    def _startup_lock(self):
+        return self.__dict__.setdefault("_worker_lock", threading.RLock())
+
+    def _start_worker(self, target, *args):
+        with self._startup_lock:
+            if self.stop_event.is_set():
+                raise RuntimeError("Controller is stopping")
+            worker = threading.Thread(target=target, args=args, daemon=True)
+            self._workers = [t for t in getattr(self, "_workers", ()) if t.is_alive()]
+            worker.start()
+            self._workers.append(worker)
+            return worker
+
     def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False):
         AicConfig.set_verbose(verbose)
         self.verbose = verbose
@@ -157,6 +172,7 @@ class AicController:
         self.consumer.setsockopt(zmq.RCVTIMEO, 1000)  # 1 s timeout so stop_event is checked
 
         self.command_pusher = self.context.socket(zmq.PUSH)
+        self.command_pusher.setsockopt(zmq.SNDTIMEO, 100)
         self.command_pusher.connect(self.command_push_socket)
         self.command_result_subscriber = None
         if self.command_result_sub_socket:
@@ -204,6 +220,10 @@ class AicController:
     def _node_supports_ack(self, node_id):
         return bool(self.node_capabilities.get(int(node_id), {}).get("command_acknowledgments", False))
 
+    @property
+    def _send_lock(self):
+        return self.__dict__.setdefault("_command_lock", threading.Lock())
+
     def send_command(self, node_id, command_payload, *, correlation_id=None, lineage_id=None, idempotency_key=None,
                      app_name=None, command_name=None):
         if isinstance(command_payload, dict):
@@ -229,7 +249,6 @@ class AicController:
             "details": {}, "created_at": now, "updated_at": now,
             "deadline": now + timeout,
         }
-        self.command_receipts.create(receipt)
         envelope = MessageEnvelope(
             message_type="command",
             source="aic_controller",
@@ -241,7 +260,23 @@ class AicController:
         )
         wire_payload = encode_message(envelope)
         message = f"{node_id};{wire_payload}"
-        self.command_pusher.send_string(message)
+        # API requests and application loops share this PUSH socket.
+        with self._send_lock:
+            stop = getattr(self, "stop_event", None)
+            poll = getattr(self.command_pusher, "poll", None)
+            while stop is None or not stop.is_set():
+                if poll is None or poll(100, zmq.POLLOUT):
+                    break
+            else:
+                raise RuntimeError("Controller is stopping")
+            self.command_receipts.create(receipt)
+            while True:
+                try:
+                    self.command_pusher.send_string(message)
+                    break
+                except zmq.Again:
+                    if stop is not None and stop.is_set():
+                        raise RuntimeError("Controller is stopping")
         structured_log("command_egress", node_id=node_id, correlation_id=effective_correlation_id, ack_requested=tracked)
         if app_class is not None:
             app_class.obs.metrics.increment(
@@ -357,9 +392,7 @@ class AicController:
             if getattr(app_class, "_job_runner", None) is not None:
                 app_class._job_runner.resume()
             self.app_states[app_name] = "running"
-            thread = threading.Thread(target=self.__execute, args=[self.aic_app_instances[app_name]], daemon=True)
-            thread.start()
-            self.app_threads[app_name] = thread
+            self.app_threads[app_name] = self._start_worker(self.__execute, self.aic_app_instances[app_name])
         elif state in ("paused", "stopped", "running"):
             self.app_states[app_name] = state
             if state == "stopped":
@@ -539,7 +572,7 @@ class AicController:
                 )
                 break
             if app_state == "paused":
-                time.sleep(1)
+                self.stop_event.wait(1)
                 continue
 
             try:
@@ -549,6 +582,8 @@ class AicController:
                 measurements = self.collect_measurements(aic_app)
                 with aic_app.obs.observe("process"):
                     aic_app.process(measurements)
+                if self.stop_event.is_set():
+                    break
                 self.process_agent_requests(aic_app, measurements)
                 self.process_completed_jobs(aic_app)
                 self.process_commands(aic_app)
@@ -567,7 +602,7 @@ class AicController:
                 finally:
                     self.update_app_state(aic_app.u_name, "stopped")
                 break
-            time.sleep(aic_app.control_loop_update_time)
+            self.stop_event.wait(aic_app.control_loop_update_time)
 
     def discover_capabilities(self):
         return PluginRegistry.discover()
@@ -584,15 +619,17 @@ class AicController:
             self.command_result_subscriber.setsockopt(zmq.SUBSCRIBE, f"{topic};".encode())
 
     def _run_controller_only(self):
-        self.__aic_app_setup()
-        self.__set_topics()
-        threading.Thread(target=self.read_message, daemon=True).start()
-        threading.Thread(target=self._monitor_command_receipts, daemon=True).start()
-        if self.command_result_subscriber is not None:
-            self._subscribe_command_results()
-            threading.Thread(target=self.read_command_results, daemon=True).start()
-        while not self.stop_event.is_set():
-            time.sleep(1)
+        with self._startup_lock:
+            if self.stop_event.is_set():
+                return
+            self.__aic_app_setup()
+            self.__set_topics()
+            self._start_worker(self.read_message)
+            self._start_worker(self._monitor_command_receipts)
+            if self.command_result_subscriber is not None:
+                self._subscribe_command_results()
+                self._start_worker(self.read_command_results)
+        self.stop_event.wait()
 
     def _run_with_api(self):
         from .server import create_app
@@ -601,7 +638,14 @@ class AicController:
         uvicorn.run(app, host=self.api_host, port=self.api_port)
 
     def shutdown(self):
-        self.stop_event.set()
+        with self._startup_lock:
+            self.stop_event.set()
+            workers = list(getattr(self, "_workers", ()))
+        deadline = time.monotonic() + 2
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+            if worker.is_alive():
+                raise RuntimeError("Controller worker did not stop")
         for app_class in AicManager.aic_apps.values():
             if getattr(app_class, "_job_runner", None) is not None:
                 app_class._job_runner.shutdown()
@@ -610,7 +654,8 @@ class AicController:
             if hasattr(self, "consumer"):
                 self.consumer.close(0)
             if hasattr(self, "command_pusher"):
-                self.command_pusher.close(0)
+                with self._send_lock:
+                    self.command_pusher.close(0)
             if hasattr(self, "command_result_subscriber") and self.command_result_subscriber is not None:
                 self.command_result_subscriber.close(0)
             if hasattr(self, "context"):
