@@ -233,3 +233,28 @@ def test_async_intake_prioritizes_terminal_and_limits_history():
         assert snapshot(None, q)["reason"] == "stale"
 
     asyncio.run(consume())
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "environment_id", "environment_type", "source_id"])
+def test_fixture_attribution(server, fault):
+    from agentic_orchestrator import mcp
+
+    async def exchange(message):
+        reply = server.post("/mcp/message", json=message).json()
+        if message["method"] == "tools/call" and fault:
+            part = reply["result"]["content"][0]
+            payload = json.loads(part["text"])
+            values = payload["result"]["measurements"]
+            if fault == "missing":
+                values.pop("source_ref", None)
+            else:
+                values[fault] = "physical"
+            part["text"] = json.dumps(payload)
+        return reply
+
+    event = asyncio.run(mcp.read(exchange))
+    if fault:
+        assert event is None
+    else:
+        assert event.evidence.environment_id == "synthetic-fixture"
+        assert event.evidence.source_ref and event.evidence.correlation_id is None

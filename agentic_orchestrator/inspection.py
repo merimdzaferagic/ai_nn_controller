@@ -4,19 +4,12 @@ import asyncio
 from collections import deque
 from dataclasses import asdict, dataclass
 import json
-import math
 import os
 import signal
 import time
 
+from .evidence import Evidence, Ledger, LIMIT, MAX_AGE, _number
 from .goals import _identifier
-
-LIMIT = 32
-MAX_AGE = 5
-
-
-def _number(value):
-    return type(value) in (float, int) and abs(value) < 1e15 and math.isfinite(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,10 +20,15 @@ class Event:
     identity: str
     observed_at: float
     gain: float | None = None
+    evidence: Evidence | None = None
 
     @property
     def scope(self):
         return self.source, self.environment, self.identity
+
+    def fresh(self, now):
+        return (0 <= now - self.observed_at < MAX_AGE
+                and (self.evidence is None or now < self.evidence.valid_until))
 
     def validate(self, now):
         for value in self.scope:
@@ -49,6 +47,7 @@ class Intake:
 
     def __init__(self, clock=time.time):
         self.clock = clock
+        self.ledger = None
         self._ready = asyncio.Event()
         self._queued = {}
         self._critical = deque()
@@ -85,7 +84,7 @@ class Intake:
 
         if self.degraded or key in self._blocked:
             return "withheld"
-        if now - event.observed_at >= MAX_AGE:
+        if not event.fresh(now):
             return "stale"
         previous = self._queued.get(key) or self._latest.get(key)
         if previous and event.observed_at <= previous.observed_at:
@@ -112,7 +111,7 @@ class Intake:
         while self._queued:
             key = next(iter(self._queued))
             event = self._queued.pop(key)
-            if not 0 <= self.clock() - event.observed_at < MAX_AGE:
+            if not event.fresh(self.clock()):
                 continue
             if key not in self._latest and len(self._latest) == LIMIT:
                 del self._latest[next(iter(self._latest))]
@@ -146,16 +145,26 @@ def snapshot(book, intake):
     status = intake.status
     if intake.degraded:
         status = "resynchronization required"
-    elif event and event.kind == "telemetry" and not 0 <= now - event.observed_at < MAX_AGE:
+    elif event and event.kind == "telemetry" and not event.fresh(now):
         status = "stale"
+    last_event = asdict(event) if event else None
+    if last_event:
+        last_event.pop("evidence")
+    record = None
+    if (event and event.evidence and intake.ledger and not intake.degraded
+            and event.scope not in intake._blocked and status == "observed"):
+        record = intake.ledger.current(event.evidence.source_ref)
     return dict(mode="observe-only", goals=goals, decision_id=None, recommendation=None,
                 goals_truncated=truncated, pending=intake.pending,
-                degraded=intake.degraded, reason=status,
-                last_event=asdict(event) if event else None)
+                degraded=intake.degraded, reason=status, last_event=last_event,
+                evidence=asdict(record) if record else None)
 
 
 async def _poll(intake):
-    from .mcp import read
+    from .mcp import FIXTURE, SOURCE, read
+
+    intake.ledger = Ledger("synthetic", FIXTURE, intake.clock)
+    credential = intake.ledger.bind(SOURCE, "measurement")
 
     # One outstanding read, no accumulating timers or background retries.
     while True:
@@ -163,6 +172,7 @@ async def _poll(intake):
         intake.status = "unavailable"
         if event is not None:
             try:
+                intake.ledger.append(credential, event.evidence)
                 intake.status = intake.offer(event)
             except ValueError:
                 intake.status = "invalid"
