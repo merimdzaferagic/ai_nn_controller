@@ -257,3 +257,101 @@ raw measurement taken after the ACK, with matching resource and explicit
 correlation, both still valid. It returns a separate observed gain or None.
 This establishes neither causation nor success. The fixture has no command
 path and never infers a correlation from timing.
+
+## Optional exact retrieval
+
+Goal storage and historical references have independent selectors. Set them
+on the standalone process, or pass them in a mapping to `configure`.
+The original Compose files are unchanged. For example, from this directory:
+
+```sh
+AGENTIC_ORCHESTRATOR_ENABLED=true AGENTIC_GOAL_BACKEND=memory \
+AGENTIC_MEMORY='{"backend":"memory","orchestrator":"observer","environment_type":"synthetic","environment_id":"lab"}' \
+python -I -S main.py
+```
+
+With the service absent or disabled, no configuration or file is opened.
+When enabled, the service validates the chosen adapters before readiness.
+Queries are local Python calls only. The lifecycle process has no query
+listener, assignments or automatic retrieval job. Inspection and the
+synthetic evidence ledger remain separate. There is no model or external
+database dependency.
+
+- `AGENTIC_GOAL_BACKEND` accepts `memory` or `file`. Omit it for the original
+  behavior (in process unless `AGENTIC_ORCHESTRATOR_STORE` is set).
+  Only file mode accepts and requires that absolute directory. Use the
+  existing dedicated directory for recovery. An empty directory starts a
+  new book. Never switch directories to recover a missing checkpoint.
+- Omit `AGENTIC_MEMORY` or set `{"backend":"off"}` to disable retrieval.
+  Otherwise provide a JSON object with orchestrator, environment_type and
+  environment_id as above. The default backend for this object is
+  `memory` (an immutable tuple supplied by trusted embedding code).
+  For a read-only local file use e.g.
+  `{"backend":"file","path":"/history/refs.json","orchestrator":"observer","environment_type":"synthetic","environment_id":"lab"}`.
+  Keep this regular file outside the checkpoint directory. No path is
+  accepted for in-process memory. Unknown keys and duplicate JSON keys
+  fail closed. Configuration is limited to 4096 characters.
+
+Run this example from the repository root:
+
+```python
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+from agentic_orchestrator.memory import Query, Reference, configure
+
+space = dict(orchestrator="observer", environment_type="synthetic", environment_id="lab")
+key = dict(**space, goal="g", scope="node:3")
+row = Reference(**key, event="e1", decision="d1", category="evidence",
+                observed_at=98, valid_until=103, confidence=.8,
+                provenance="meter", revoked=False)
+clock = lambda: datetime.fromtimestamp(100, timezone.utc)
+book, memory = configure({"AGENTIC_MEMORY": json.dumps(space)}, clock, {}, (row,))
+query = Query(**key, max_age=3, min_confidence=.8, budget=1)
+assert memory.retrieve(query) == (row,)
+snapshot = json.dumps(dict(namespace="agentic_orchestrator.memory",
+                           version=1, records=[asdict(row)]))
+```
+
+A trusted producer owns the snapshot above and must verify attribution,
+revocation and provenance before supplying it. A reference identifies a
+unique event and its associated decision. Multiple events may refer to a
+decision. IDs use the goal identifier grammar. Bind each source to one
+Orchestrator and one environment type and ID. Never reuse IDs or replay
+older snapshots. Types match the ledger. Namespace checks isolate data,
+they do not authenticate a source. Category is one of `evidence`, `lesson`,
+`operator_constraint`. All are historical references only. None is a
+current measurement, goal assignment, policy, permission or tool input.
+
+The single-reader adapter scans at most 32 references and returns up to
+the requested integer budget (1–32), newest first then ascending event ID.
+Goal and scope match exactly. Confidence must meet the inclusive threshold
+(both in [0, 1]). Times are Unix seconds from a trusted nondecreasing UTC
+clock. Observation must be at or before now. Both expiry and maximum age
+are exclusive, with positive intervals capped at five seconds as for the
+ledger. Future, stale, expired and revoked references are omitted. Invalid
+queries or snapshots and read failures raise ValueError or OSError. Withhold
+results on error. Never reuse earlier results or fall back to another source.
+
+For the tuple backend, discard the adapter and its input on revocation,
+deletion or restart. Rebuild only from a current trusted snapshot. For the
+file backend (at most 65536 bytes), the producer atomically replaces the
+whole JSON document on change and removes expired records. Use an empty
+records list to clear it. Removing the file makes retrieval unavailable on
+the next read. The reader never writes or migrates either source. Expiry
+filters access and does not erase producer data. Stop before switching
+backends. Explicitly export and validate any required data separately,
+or deliberately start empty and retain the prior store for rollback.
+
+### Adapter extension contract
+
+Register reviewed factories only in `memory.py`. No dynamic imports from
+configuration. A `_SOURCES` factory accepts the input tuple and its own
+strictly named options, rejects conflicting inputs and returns a zero-argument
+reader of a bounded tuple of immutable Reference values. Validate format,
+namespace and schema on each read. Use Exact for all query rules and the
+Retrieval protocol for consumers. A `_GOALS` factory takes the UTC clock
+and trusted assignments and returns a GoalBook. Durable implementations
+must preserve the existing Store transaction, revision, retry, namespace
+and version guarantees. Add explicit option validation and run the same
+contract tests for each implementation, including restart and failure.

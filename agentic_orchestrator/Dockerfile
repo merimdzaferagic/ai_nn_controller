@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 
 COPY --chmod=0444 main.py /main.py
-COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py /agentic_orchestrator/
+COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py /agentic_orchestrator/
 # Keep the original in-image import path and initialize empty named volumes.
 RUN chmod 0555 /agentic_orchestrator \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
