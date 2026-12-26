@@ -58,6 +58,7 @@ class NodeRunner:
         self.seen_idempotency = OrderedDict()
         self.idempotency_lock = threading.Lock()
         self.stop_event = threading.Event()
+        self._workers = []
 
         self.databus_ip = None
         self.send_pm_port = None
@@ -168,6 +169,7 @@ class NodeRunner:
     def _connect_to_databus(self):
         self.measurement_pusher = self.context.socket(zmq.PUSH)
         self.measurement_pusher.setsockopt(zmq.SNDHWM, self.max_pending_commands)
+        self.measurement_pusher.setsockopt(zmq.SNDTIMEO, 100)
         self.measurement_pusher.connect(f"tcp://{self.databus_ip}:{self.send_pm_port}")
 
     def _setup_command_listener(self):
@@ -175,6 +177,7 @@ class NodeRunner:
             return
         self.command_subscriber = self.context.socket(zmq.SUB)
         self.command_subscriber.setsockopt(zmq.RCVHWM, self.max_pending_commands)
+        self.command_subscriber.setsockopt(zmq.RCVTIMEO, 100)
         self.command_subscriber.connect(f"tcp://{self.databus_ip}:{self.command_port}")
         # ZeroMQ subscriptions match by prefix: "3" alone would also match "301;...".
         # The ";" that ends the topic on the wire makes the match exact.
@@ -183,7 +186,17 @@ class NodeRunner:
         if getattr(self.node, "command_acknowledgments", False) and self.command_result_port:
             self.command_result_pusher = self.context.socket(zmq.PUSH)
             self.command_result_pusher.setsockopt(zmq.SNDHWM, self.max_pending_commands)
+            self.command_result_pusher.setsockopt(zmq.SNDTIMEO, 100)
             self.command_result_pusher.connect(f"tcp://{self.databus_ip}:{self.command_result_port}")
+
+    def _send_until_stopped(self, socket, message):
+        # Retry backpressure without changing delivery during normal operation.
+        while not self.stop_event.is_set():
+            try:
+                socket.send_string(message)
+                return
+            except zmq.Again:
+                continue
 
     def _publish_command_result(self, envelope, outcome):
         if not getattr(self, "command_result_pusher", None):
@@ -196,7 +209,7 @@ class NodeRunner:
             "idempotency_key": envelope.get("idempotency_key", ""), "ts": time.time(),
             "payload": outcome,
         }
-        self.command_result_pusher.send_string(f"{self.node_id};{json.dumps(result)}")
+        self._send_until_stopped(self.command_result_pusher, f"{self.node_id};{json.dumps(result)}")
 
     def _send_alive(self):
         if not self._registration_pending:
@@ -266,16 +279,20 @@ class NodeRunner:
                 measurements = self.node.poll_measurements()
                 if measurements is not None:
                     payload = self._build_measurement_payload(measurements)
-                    self.measurement_pusher.send_string(f"{self.node_id};{payload}")
-                time.sleep(self.node.measurement_interval)
+                    self._send_until_stopped(self.measurement_pusher, f"{self.node_id};{payload}")
             except Exception as e:
                 print(f"[MEASUREMENTS] Error: {e}")
-                time.sleep(self.node.measurement_interval)
+            self.stop_event.wait(self.node.measurement_interval)
 
     def _command_loop(self):
         while not self.stop_event.is_set():
             try:
-                message = self.command_subscriber.recv_string()
+                try:
+                    message = self.command_subscriber.recv_string()
+                except zmq.Again:
+                    continue
+                if self.stop_event.is_set():
+                    break
                 parts = message.split(";", 1)
                 if len(parts) != 2:
                     continue
@@ -316,16 +333,19 @@ class NodeRunner:
 
     def shutdown(self):
         self.stop_event.set()
-        try:
-            for attr in ["registration_handle", "measurement_pusher", "command_subscriber", "command_result_pusher"]:
-                sock = getattr(self, attr, None)
-                if sock is not None:
-                    sock.close(0)
-            self.context.term()
-        except Exception:
-            pass
+        deadline = time.monotonic() + 2
+        for worker in self._workers:
+            worker.join(max(0, deadline - time.monotonic()))
+            if worker.is_alive():
+                raise RuntimeError("Node worker did not stop")
+        for attr in ("registration_handle", "measurement_pusher", "command_subscriber", "command_result_pusher"):
+            sock = getattr(self, attr, None)
+            if sock is not None:
+                sock.close(0)
+        self.context.term()
 
     def run(self):
+        self._workers = []
         try:
             self._connect_to_register()
             while not self.stop_event.is_set():
@@ -340,9 +360,13 @@ class NodeRunner:
             self._setup_command_listener()
             self.node.setup()
 
-            threading.Thread(target=self._measurement_loop, daemon=True).start()
+            targets = [self._measurement_loop]
             if self.node.available_controls and self.command_port:
-                threading.Thread(target=self._command_loop, daemon=True).start()
+                targets.append(self._command_loop)
+            for target in targets:
+                worker = threading.Thread(target=target, daemon=True)
+                worker.start()
+                self._workers.append(worker)
 
             while not self.stop_event.wait(self.alive_interval):
                 self._send_alive()

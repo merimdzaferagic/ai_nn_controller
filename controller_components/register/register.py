@@ -10,6 +10,7 @@ from register_utils import messages
 import sys
 import json
 import threading
+import signal
 import traceback
 
 AIC_ID = 0
@@ -160,14 +161,17 @@ def handle_msg_arrival(handler, msg):
 
 
 register = RegisterInterface()
+stop = threading.Event()
 
 
 def handle_msgs():
-    while True:
-        handle_msg_arrival(register, register.read_msg())
+    while not stop.is_set():
+        if register.consumer.poll(100):
+            handle_msg_arrival(register, register.read_msg())
+
 
 def check_network_nodes_status():
-    while True:
+    while not stop.is_set():
         try:
             nodes = register.get_network_nodes()
         except Exception as e:
@@ -180,9 +184,22 @@ def check_network_nodes_status():
                 register.check_if_network_node_is_alive(node_id)
             except Exception as e:
                 print(e)
-        sleep(2)
+        stop.wait(2)
 
 
-if __name__=="__main__":
-    threading.Thread(target=handle_msgs).start()
-    threading.Thread(target=check_network_nodes_status).start()
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    workers = [threading.Thread(target=target, daemon=True)
+               for target in (handle_msgs, check_network_nodes_status)]
+    for worker in workers:
+        worker.start()
+    while not stop.is_set():
+        sleep(0.1)
+    for worker in workers:
+        worker.join(2)
+        if worker.is_alive():
+            raise RuntimeError("Register worker did not stop")
+    register.consumer.close(0)
+    register.context.term()
+    register.redis_db.close()
