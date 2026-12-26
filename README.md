@@ -46,6 +46,9 @@ and the caller-driven local examples for
 [shadow scheduling](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
 [offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
 including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
+[Planning commitments](agentic_orchestrator/README.md#local-planning-commitments)
+flag claims that fit alone but not together. They are advice outside the service
+image and never replace command arbitration or admission.
 The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
 uses a separate network-disabled worker.
 

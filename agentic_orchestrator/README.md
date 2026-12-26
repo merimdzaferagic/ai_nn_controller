@@ -356,6 +356,109 @@ must preserve the existing Store transaction, revision, retry, namespace
 and version guarantees. Add explicit option validation and run the same
 contract tests for each implementation, including restart and failure.
 
+## Local planning commitments
+
+`commitments.CommitmentBook` records which goal plans to use how much of a
+resource, and when. It finds claims that are valid alone but exceed a
+separately supplied limit together. It is a caller-driven library, off by
+default, outside the service image and not connected to the lifecycle shell.
+A commitment is a planning record. It is not permission, a command, a
+distributed lease or evidence that anything happened.
+
+Run this example from the repository root with Python 3.11 and the standard library.
+
+```python
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from agentic_orchestrator.commitments import Capacity, Claim, CommitmentBook, Settlement
+from agentic_orchestrator.goals import GoalBook, Proposal
+
+now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+hour = now + timedelta(hours=1)
+scope = {("synthetic", "pool")}
+goals = GoalBook(lambda: now, {"alice": ("operator", scope), "bob": ("operator", scope)})
+goal = Proposal("goal-a", "alice", "operator", "synthetic", "pool", "Local analysis",
+                ("At most 10 units",), 5, 1, 60, now, hour, "p1", "req-a", "trace-1", "active")
+goals.create("alice", goal, "create-a")
+goals.create("bob", replace(goal, record_id="goal-b", owner="bob", priority=3), "create-b")
+
+book = CommitmentBook(lambda: now, goals, {"app-a": "alice", "app-b": "bob"},
+                      "meter-1", enabled=True)
+limit = Capacity("synthetic", "pool", 10, False, 1, "meter-1", "p1", now, hour)
+book.qualify(limit)  # from the independent verifier, never from a claim
+
+first = Claim("claim-a", "goal-a", 1, "alice", "app-a", "synthetic", "pool",
+              now, now + timedelta(minutes=30), 6, "p1", "corr-a")
+second = replace(first, claim_id="claim-b", goal_id="goal-b", owner="bob",
+                 app="app-b", correlation_id="corr-b")
+book.propose("alice", first)
+book.propose("bob", second)
+assert book.commit("alice", "claim-a", 1, 1).verdict == "recommend"
+advice = book.commit("bob", "claim-b", 1, 1)  # 6 + 6 exceeds 10
+assert (advice.verdict, advice.reason) == ("hold", "commitment")
+assert advice.conflicts == (("claim-a", 2),) and not advice.authorized
+
+# Work sent elsewhere stays unresolved, even after its plan is cancelled.
+book.report_submitted("alice", "claim-a", 2)
+book.cancel("alice", "claim-a", 3)
+assert book.commit("bob", "claim-b", 1, 1).reason == "unresolved"
+now += timedelta(seconds=1)
+book.settle(Settlement("claim-a", "corr-a", "meter-1", "no-delivery", now))
+assert book.commit("bob", "claim-b", 1, 1).verdict == "recommend"
+```
+
+### Rules
+
+- Trusted embedding code supplies the actor, goal book, app owners, clock
+  and one verifier identity that is neither an owner nor an app. The book
+  authenticates nobody. A claim must name an active goal at its current
+  revision with the same owner, scope and policy version, and must end no
+  later than the goal. Priority comes from the goal, never from the claim.
+- `propose` records a request without reserving anything. `commit` needs the
+  current claim revision and capacity version, rechecks everything under one
+  lock, and reserves only on `recommend`. Otherwise nothing changes. Claim and
+  correlation IDs are single use. Replays and stale revisions raise `ValueError`.
+- Windows are half-open. The test is peak demand at any instant still ahead,
+  so adjacent windows and a total equal to the limit are compatible. An
+  `exclusive` limit allows no overlap at all.
+- A commitment is never displaced, including by a higher priority. Its owner
+  can cancel it. Among pending claims, higher goal priority goes first, then
+  goal ID, then claim ID. A preferred claim that cannot fit is skipped.
+  Preference decides who waits. It grants nothing.
+- Capacity must be known, fresh for the goal, inside its validity interval
+  and on the same policy version. Each update needs a higher version. Missing
+  or unusable evidence, or an unreadable goal, gives `hold`. If a later limit
+  is lower, `review` holds the affected commitments but evicts none.
+- Expiry, cancellation, revocation and any change to the goal close a plan
+  and free its units. `report_submitted` marks work as unresolved. That holds
+  every overlapping claim from the window start onwards, with no end, until
+  the verifier settles it as `verified` or `no-delivery`. Settling spends the
+  claim. A verified effect occupies its units until the window ends.
+  `unknown`, `delivered` and `partial` keep the hold.
+- Every `set_enabled` call, including a repeated one, closes all plans and
+  discards capacity evidence. Unresolved and verified outcomes remain. Use new
+  IDs and newly qualified evidence after enabling. A malformed value turns the
+  book off.
+- Units are abstract. The goal's review budget is a separate quantity and is
+  not debited here.
+
+`hold` can change with new evidence or when another claim ends. `refuse` means
+the claim is closed, exceeds the whole limit, or does not match its goal or window.
+Each result names the claims involved, their revisions and the evidence used.
+It reflects one check, so an embedding caller must obtain an independent
+admission decision afterwards. An `Advice` cannot serve as the conflict field
+of a [shadow assessment](#independent-shadow-admission).
+
+The book keeps 32 records and 32 resource scopes, evicts neither, and then
+answers `full` or raises `ValueError`. Everything is in memory. Losing the
+process loses unresolved records too, so escalate instead of starting a new
+book as though the resource were free. This does not inspect or arbitrate
+[controller commands](../docs/examples/conflict_mitigation.rst), and callers
+who bypass it are not seen.
+
+Run `python -m pytest -q tests/contracts/test_orchestrator_commitments.py` in
+the repository test environment.
+
 ## Synthetic shadow scheduler
 
 The in-process entry point is `scheduler.configure`. Trusted embedding code
