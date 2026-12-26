@@ -430,3 +430,37 @@ for mode in (None, "off", "mock", "off", "mock", "deterministic"):
 - Restart with a fresh scheduler to clear all local work and accounting.
   Never restore pending decisions. Omit the setting or use `off` to
   disable the factory. Stop any previous session before replacing it.
+
+## Offline workflow review
+
+Call the local Python client explicitly from the repository root or the
+standalone image. This is separate from service startup. The default and
+`off` return no report. Unknown modes and invalid enabled requests raise
+`ValueError`. No dependencies or persistent state are added.
+
+```python
+from agentic_orchestrator.skills import Approval, Lesson, review
+
+lesson = Lesson("gain-review", "1.0.0", "synthetic-fixture/node:3", "fixture-v1", 100, 5)
+request = dict(name="gain-review", version="1.0.0", scope="synthetic-fixture/node:3",
+               now=101, lesson=lesson)
+assert review(**request) is None
+assert review(mode="synthetic", **request).guidance is None
+# A separate synthetic reviewer input, never derived from the replay result.
+record = Approval(lesson, "reviewer", 101)
+print(review(mode="synthetic", approval=record, **request))
+```
+
+One call checks one lesson and at most one exact review record. Supply
+trusted integer UTC seconds and discard the result after use. A lesson
+expires after five seconds. The fixture compares integer gain against an
+inclusive cutoff from 1 through 10. Scores are (correct, total) on two
+replay cases and four disjoint holdout cases with fixed reference labels.
+Both must be perfect and the record must be approved for guidance to appear.
+Approval describes the supplied record even when verification fails.
+
+The specialist description is informational. Neither it nor a tool listing
+can select a workflow. Records, including guidance, are inert data and
+grant no authority. The caller supplies reviewer identity and provenance.
+There is no authentication, policy update, execution, inference or external
+validation. These synthetic checks provide no operational assurance.
