@@ -724,3 +724,65 @@ This models a trusted owner and a data-only planner. Python code with owner
 access can fabricate inputs. The example authenticates nobody and has no
 MCP, broker, controller or device connection. Operational enforcement across
 real entry points would require a separate design.
+
+## Offline receipt reconciliation
+
+Run this separate example from the repository root. It uses the
+[guarded dummy application](#guarded-dummy-application) unchanged. The
+trusted fixture owner keeps the [episode](../dummy_reconciliation.py)
+and gives the reader a delayed application receipt and a separate meter
+sample. No service flag starts this example.
+
+```sh
+python -S - <<'PY'
+from dummy_reconciliation import Episode, Observation, Reader, Request
+from guarded_dummy import DummyFixture
+from shadow_admission import Assessment, Intent
+
+scope = Intent(1, "goal-1", "synthetic", "node:3", "raise-score", "p1")
+checks = Assessment(1, scope, "validated-app", True, 108, "dummy:3", 100,
+                    8, "hold", True, True, False)
+owner = DummyFixture(mode="guarded")
+owner.approve(scope, expires_at=110)
+request = Request(scope, "corr-1", "req-1", "orch-1", "client-1", "app-1", "meter-1")
+episode = Episode(owner, request)
+reader = Reader(episode)
+late = episode.submit(checks, available=True, now=101)
+reader.disconnect()  # reply timeout after delivery
+reader = Reader(episode)
+assert reader.outcome.timed_out and reader.outcome.state == "unknown"
+assert episode.submit(checks, available=True, now=102) is None
+sample = Observation(episode.request, "meter-1", 102, owner.score)
+assert reader.observe(sample, now=102)
+assert reader.outcome.state == "verified"
+assert reader.receive(late) and not reader.receive(late)
+print(reader.outcome)
+PY
+```
+
+Use a fresh owner and unique IDs per exercise. Only the owner sets
+availability (default false), advances the synthetic clock and supplies
+measurements. It passes only the intent fields to the guarded application.
+The request links orchestrator intent and client request IDs to the
+application and observer instances. Events must reference the actual
+submitted request object. Only the issued receipt is accepted. These
+in-process checks prevent accidental replay across exercises. They do
+not authenticate Python callers or implement a wire protocol.
+
+* With availability absent or admission denied, the episode records
+  `no-delivery`. With `drop=True` the request is lost before the call.
+  The reader sees `unknown` until a fresh reading confirms the initial 7.
+  This inference depends on the closed fixture having no other writer
+  or pending delivery.
+* A lost reply after the call also leaves `unknown`. An ACK alone gives
+  `delivered`. A separate meter reading must be newer than submission
+  and any accepted reading, no later than now and less than five ticks
+  old. A disagreement with local state is `partial` and needs another
+  reading. A matching 8 gives `verified` even if the ACK arrives later.
+  The reader ignores the application's own verdict and readback.
+* Every attempt closes submission, including a drop or refusal. There is
+  no retry, automatic undo or next action in this exercise. Escalate
+  unresolved results. Only the reader restarts. The episode, clock,
+  consumed approval and toy state remain in memory. Losing the process
+  loses this journal. Treat the outcome as unknown and do not reconstruct
+  or repeat the request. There is no durable or exactly-once guarantee.
