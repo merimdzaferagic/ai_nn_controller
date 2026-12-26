@@ -464,3 +464,39 @@ can select a workflow. Records, including guidance, are inert data and
 grant no authority. The caller supplies reviewer identity and provenance.
 There is no authentication, policy update, execution, inference or external
 validation. These synthetic checks provide no operational assurance.
+
+### Select a workflow and retain local reviews
+
+The same client can select either entry in the closed fixture registry.
+Gain review flags values at or above the cutoff. Signal review flags
+values at or below it. Each has its own version, scope, provenance,
+specialist description, reference labels and holdout. Tool names,
+unlisted versions and cross-fixture lessons are rejected.
+
+```python
+from agentic_orchestrator.skills import Approval, Lesson, configure
+
+assert configure() is configure("off") is None
+session = configure("synthetic")
+fixtures = (
+    Lesson("gain-review", "1.0.0", "synthetic-fixture/node:3", "fixture-v1", 100, 5),
+    Lesson("signal-review", "2.0.0", "synthetic-fixture/node:4", "signal-v2", 100, 3),
+)
+for item in fixtures:
+    print(session.submit(item, now=101))
+    assert session.guidance(item.name, item.version, item.scope, now=101) is None
+
+# Only the first candidate receives a separate fixture review.
+session.approve(Approval(fixtures[0], "reviewer", 102), now=102)
+assert session.guidance("gain-review", "1.0.0", "synthetic-fixture/node:3", now=102) == fixtures[0]
+assert session.guidance("signal-review", "2.0.0", "synthetic-fixture/node:4", now=102) is None
+assert session.candidates(now=105) == ()
+```
+
+Use one caller and nondecreasing UTC seconds per session. Two candidate
+slots and two separate approval slots are keyed by the exact registry
+entries. A newer candidate invalidates prior guidance even if it fails
+verification. Duplicate or older submissions raise. Approval must match
+the current candidate, cannot predate submission, and repeats both checks.
+Expiry removes both records. Discard the session when disabling or
+restarting. The one-shot `review` API never writes a session.
