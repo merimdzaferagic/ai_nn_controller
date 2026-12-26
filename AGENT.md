@@ -154,6 +154,8 @@ A control application reads measurements from one or more network nodes and (opt
 sends commands back to them. The framework auto-generates REST endpoints and MCP tools
 from the app's declaration — no FastAPI code is needed.
 
+For existing apps, see [Upgrading for graceful shutdown](#upgrading-for-graceful-shutdown).
+
 ### Step 1 — Create the directory
 
 ```
@@ -674,6 +676,32 @@ and positive). The runner retries on timeout and polls in intervals of at most
 100 ms to check for cancellation. It sets the optional `registration_instance`
 field internally to correlate retries. It is not a credential. Adapters should
 leave it unset.
+
+### Upgrading for graceful shutdown
+
+Standard node adapters and control apps can keep their existing code. The fix
+adds no API, wire format or configuration changes. Custom callbacks must return
+promptly so workers can finish before sockets close. Use finite I/O timeouts
+and make long-running work interruptible.
+
+1. Schedule a maintenance window and save the previous images, packages and
+   configuration. Use one approved revision for the register (upgrade first),
+   message broker, `ai_nn_controller` package, nodes and root `docker-compose.yml`.
+2. Rebuild each node image or reinstall `controlled_entity` as described above
+   to pick up the updated `NodeRunner`. Preserve `node.conf`, `node_id` and the
+   registration expiry rule. Rebuild or reinstall the controller package in
+   the app environment and recreate the services. The stock Compose commands
+   use `exec` so Python receives SIGTERM after startup.
+3. In simulation, verify registration, fresh telemetry and supported command
+   paths, including acknowledgments where applicable. Stop the stack while
+   idle and while active. Check each container for exit code 0 without forced
+   termination or ZeroMQ assertions. If checks fail, restore the saved versions
+   and configuration before resuming service.
+
+Shutdown checks covered six simulated nodes and two example apps on the same
+revision, including an isolated offline Compose run. Mixed-version shutdown,
+physical deployments, other Redis client versions, Redis network partitions
+and arbitrary plugins remain unverified.
 
 ### Step 1 — Create the directory
 
