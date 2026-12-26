@@ -786,3 +786,100 @@ not authenticate Python callers or implement a wire protocol.
   consumed approval and toy state remain in memory. Losing the process
   loses this journal. Treat the outcome as unknown and do not reconstruct
   or repeat the request. There is no durable or exactly-once guarantee.
+
+## Offline cancellation and re-enable
+
+The [lifecycle owner](../dummy_lifecycle.py) composes the guarded dummy
+application and the reconciliation episode, both unchanged. It holds the
+mode, synthetic clock, pending requests and journal for one local process.
+It is outside the service image and the stock stack. The service flag and
+this mode are unrelated. Run from the repository root with Python 3.11 or later.
+
+```sh
+python -S - <<'PY'
+from dataclasses import replace
+from dummy_lifecycle import KnownGood, Lifecycle
+from dummy_reconciliation import Observation, Request
+from shadow_admission import Assessment, Intent
+
+scope = Intent(1, "goal-1", "synthetic", "node:3", "raise-score", "p1")
+checks = Assessment(1, scope, "validated-app", True, 130, "dummy:3", 101,
+                    8, "hold", True, True, False)
+def request(n):
+    return Request(scope, f"corr-{n}", f"req-{n}", "orch-1", "client-1", "app-1", "meter-1")
+def reading(name):  # separate meter input from the trusted owner
+    return Observation(life.inspect(name).request, "meter-1", life.now, life.score(name))
+
+life = Lifecycle("guarded", now=101, fallback_owner="ops-1")  # default is off
+
+# 1. Cancelled before the mutation. The approval is gone for good.
+life.queue(request(1))
+life.approve("req-1", expires_at=110)
+life.cancel("req-1")
+assert life.submit("req-1", checks).status == "withdrawn" and life.score("req-1") == 7
+
+# 2. Mutated, reply lost, then disabled. Unknown stays unknown.
+life.queue(request(2))
+life.approve("req-2", expires_at=110)
+late = life.submit("req-2", checks).receipt
+life.reader("req-2").disconnect()
+life.set_mode("off")
+assert life.inspect("req-2").outcome.state == "unknown" and life.score("req-2") == 8
+good = KnownGood("ops-1", "meter-1", "synthetic", "node:3", 7, 101, True, True)
+assert life.fallback("req-2", good).action == "escalate"
+
+# 3. Re-enabled. Old work stays withdrawn and new work waits for evidence.
+life.set_mode("guarded")
+life.queue(request(3))
+life.approve("req-3", expires_at=120)
+assert life.submit("req-2", checks).status == "withdrawn"
+assert life.submit("req-3", checks).status == "held"
+life.advance(102)
+assert life.reader("req-2").observe(reading("req-2"), now=life.now)
+assert life.reader("req-2").receive(late)
+assert life.inspect("req-2").outcome.state == "verified"
+
+# 4. A new identity, approval and assessment permit one new toy change.
+assert life.submit("req-3", replace(checks, observed_at=102)).receipt
+life.advance(103)
+assert life.reader("req-3").observe(reading("req-3"), now=life.now)
+advice = life.fallback("req-3", replace(good, at=103))
+assert advice.action == "recommend" and not advice.authorized
+for name in ("req-1", "req-2", "req-3"):
+    entry = life.inspect(name)
+    print(name, entry.withdrawal and entry.withdrawal.reason, entry.outcome.state, life.score(name))
+PY
+```
+
+Expect `req-1 cancelled idle 7`, `req-2 disabled verified 8` and
+`req-3 None verified 8`. Each request has its own toy score.
+
+* `queue` records a proposal and `approve` is a separate owner step. A mode
+  never grants approval. Every `set_mode` call, including one that repeats
+  the current mode, starts a generation and withdraws all earlier open work.
+  An unrecognized mode switches to `off` and raises `ValueError`.
+* Cancellation, revocation, expiry and mode changes close the fixture under
+  the same lock as its only score change. They never wait for the rest of a
+  running submission. If the stop comes first, the score stays 7. If the
+  change comes first, the score stays 8 and the outcome stays open.
+* A withdrawal records why authority ended, when, and whether submission
+  had begun. The first reason is kept. It says nothing about the effect, so
+  read `outcome` for that. Settled records are not relabelled.
+* `advance` moves the clock, withdraws elapsed approvals and discards
+  evidence a running submission was using. Supply a fresh assessment to
+  each `submit`. Each request gets one attempt, including after a refusal.
+* `held` means another request is still unknown, delivered or partial.
+  Reconcile it with a fresh independent reading. Reading works in every mode.
+  Nothing is retried, replayed or undone. Unusable readings change nothing.
+* `fallback` only advises. It escalates an open or missing record and holds
+  when off or when the candidate lacks the configured separate owner, the
+  request's observer, matching scope, fresh evidence or a healthy, feasible
+  state. A recommendation has `authorized=False` and starts nothing.
+
+The journal keeps 32 requests without eviction and refuses more. Replacing
+a reader keeps it. Stopping, crashing or restarting the observe-only service
+does not affect it. Losing the owner process loses the journal, clock and
+withdrawals. A new owner starts empty, cannot recognize earlier identities
+and must not reconstruct them. Escalate instead. There is no process
+recovery, authentication or exactly-once guarantee, and Python code with
+owner access can bypass these rules. This is not an operational stop control.

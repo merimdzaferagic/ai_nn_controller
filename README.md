@@ -49,12 +49,14 @@ including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-f
 The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
 uses a separate network-disabled worker.
 
-Three offline examples at the repository root stay outside the service image.
+Four offline examples at the repository root stay outside the service image.
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
 is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
 defaults to off and can change only a toy score with separate fixture approval.
 The [reconciliation example](agentic_orchestrator/README.md#offline-receipt-reconciliation)
-separates its acknowledgement from a measured outcome. These examples do not
+separates its acknowledgement from a measured outcome. The
+[lifecycle example](agentic_orchestrator/README.md#offline-cancellation-and-re-enable)
+covers cancellation, disable, re-enable and fallback advice. These examples do not
 enforce operational policy.
 
 Run these commands from the repository root with Docker Compose v2 on Linux.
