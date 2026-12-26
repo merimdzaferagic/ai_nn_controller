@@ -48,6 +48,8 @@ and the caller-driven local examples for
 including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
 [Local planner cooperation](agentic_orchestrator/README.md#local-planner-cooperation)
 compares one and two synthetic reviewers outside the service image.
+The [memory benchmark](agentic_orchestrator/README.md#offline-memory-benchmark)
+compares exact retrieval with compact vectors offline and recommends exact only.
 [Planning commitments](agentic_orchestrator/README.md#local-planning-commitments)
 flag claims that fit alone but not together. They are advice outside the service
 image and never replace command arbitration or admission.

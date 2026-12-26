@@ -356,6 +356,99 @@ must preserve the existing Store transaction, revision, retry, namespace
 and version guarantees. Add explicit option validation and run the same
 contract tests for each implementation, including restart and failure.
 
+## Offline memory benchmark
+
+`memory_benchmark` asks whether a compact copy of feature vectors is worth
+keeping beside the exact references. On this synthetic workload it is not.
+**Keep `Exact` only.** The module is a research example, off by default, outside
+the service image and not selectable through `AGENTIC_MEMORY`. It needs only the
+standard library. From the repository root, on Python 3.11 or later:
+
+```sh
+python -m agentic_orchestrator.memory_benchmark          # about 25 seconds, prints JSON
+python -m agentic_orchestrator.memory_benchmark --quick  # small run, not a result
+```
+
+### What is compared
+
+- **Exact** is the retrieval above, ordered by recency. It never sees the query vector.
+- **Full** ranks 64-bit vectors by distance. It is the reference for ranking quality.
+- **1, 2, 4 and 8 bit** variants rank vectors stored as uniform cells. Each
+  dimension's range comes from training examples only.
+
+References carry no vectors, so the fixture supplies them in a separate table.
+Every ranked variant uses the same `Advisor`. A ranking is an untrusted hint.
+After ranking, `Exact` rereads the current source and applies its namespace, goal,
+scope, age, expiry, confidence and revocation rules. A hint must also match a
+SHA-256 fingerprint of the whole current record. A changed, missing or colliding
+record therefore cannot be returned through an old hint. Results are the
+trusted `Reference` objects, never decoded data, and always `authorized=False`.
+
+Each synthetic episode holds 32 references in 16 dimensions, close topic pairs,
+contradictory advice, unknown queries and records that expired, changed,
+disappeared or were revoked after indexing. Training uses 40 episodes (seed 1).
+The held-out set has 200 others (seeds 101 to 105) with 2000 queries. All variants
+share the queries, snapshot, clock and budget of three. The toy decision repeats
+unanimous historical advice or abstains. A needless abstention costs 1 and wrong
+advice costs 4. The rule for choosing a width, the costs and the acceptance
+conditions were fixed before the held-out run. Training selected 8 bits.
+
+### Held-out results
+
+| Variant | Ranking recall@3 | Error | Returned | False matches | Right / abstained needlessly / wrong | Toy cost | Vector bytes | Total bytes | Latency p50 / p95 (µs) |
+|---|---|---|---|---|---|---|---|---|---|
+| Exact | n/a | n/a | 6000 | 5400 | 586 / 1405 / 9 | 1441 | 0 | 10303 | 119 / 149 |
+| Full | 1.000 | 0.000 | 3910 | 174 | 1807 / 164 / 29 | 280 | 4096 | 15679 | 222 / 262 |
+| 8-bit | 0.990 | 0.033 | 3896 | 177 | 1800 / 170 / 30 | 290 | 512 | 12351 | 340 / 389 |
+| 4-bit | 0.917 | 0.120 | 4188 | 317 | 1706 / 262 / 32 | 390 | 256 | 12095 | 341 / 391 |
+| 2-bit | 0.775 | 0.455 | 3419 | 493 | 1455 / 459 / 86 | 803 | 128 | 11967 | 327 / 376 |
+| 1-bit | 0.704 | 0.949 | 3066 | 588 | 1258 / 661 / 81 | 985 | 64 | 11903 | 320 / 372 |
+
+Ranking recall is agreement with Full on the top three. Error is the root mean
+square difference from the original vector, whose values have a standard deviation
+near 1. False matches are eligible references about another topic, counted after
+the distance limit. Bytes are per episode and include the JSON source, event IDs,
+fingerprints and ranges. Latency is one process on a shared cloud CPU with
+Python 3.12, including requalification, so compare rows rather than machines.
+
+- No variant returned an ineligible or altered record. Without requalification,
+  Full and 8-bit would each have placed 1895 ineligible, missing or changed records
+  among their 6000 top-three results. Compression did not cause these. Stale indexes did.
+- 8-bit nearly matches Full, with a cost of 290 against 280. That gap is small,
+  but it is not a gain. Narrower codes rank and decide worse.
+- 8-bit saves 87.5% of vector bytes but only 21% of the total. The source and
+  fingerprints remain, so even free vectors would save just 26% here. It is 20%
+  larger than Exact alone.
+- Decoding in Python makes every compact variant slower than Full. Both are slower
+  than Exact, which must run anyway.
+- Exact scores poorly on this toy task because recency ignores the topic. The
+  generator builds topics into the vectors, so this does not show that real
+  references have useful vectors or that similarity should replace recency.
+
+The compact variant failed four of its six conditions: cost and wrong advice no
+higher than Full, total bytes at least 25% lower, and median latency no higher.
+It passed on ranking recall and on cost below Exact. The storage condition was
+nearly out of reach at this record size, but the other three fail without it.
+Reconsider only with a real source of vectors and far more than 32 references per
+namespace. Neither exists here.
+
+### Using the adapter
+
+`Advisor(exact, load, enabled=False, max_distance=None, fallback=False)` takes an
+existing `Exact` and a function that returns an `Index`. While off it opens
+neither. Every `set_enabled` call drops the index, and enabling loads it again.
+An index that fails, or returns malformed or more than 32 hints, gives no
+references and the reason `unavailable`. Only an owner who sets `fallback=True` gets
+`Exact` order instead, marked `exact-fallback`. Invalid queries, source failures and
+clock rollback raise as they do from `Exact`, with or without the fallback. Calls are
+synchronous, so a backend that hangs is not interrupted. The caller supplies
+trusted Python objects. Nothing here authenticates them, saves an index, updates
+memory or issues a command. The results cover synthetic data only and say nothing
+about network performance.
+
+Run `python -m pytest -q tests/contracts/test_orchestrator_memory_benchmark.py` in
+the repository test environment.
+
 ## Local planner cooperation
 
 Run this example from the repository root with Python 3.11. The fixture owner
