@@ -177,3 +177,26 @@ def test_stock_shell_hands_pid_one_to_python():
         shell, flag, script = shlex.split(services[name]["command"])
         assert (shell, flag) == ("sh", "-c")
         assert shlex.split(script.split("&&")[-1])[:2] == ["exec", "python3"]
+
+
+def test_register_shutdown_interrupts_redis_backoff():
+    path = Path(__file__).resolve().parents[2] / "controller_components" / "register"
+    code = """
+import os, runpy, signal, zmq, redis
+from redis.backoff import ConstantBackoff
+from redis.retry import Retry
+bind = zmq.Socket.bind
+zmq.Socket.bind = lambda sock, addr: bind(sock, 'inproc://register')
+init = redis.Redis.__init__
+def configure(client, *args, **kwargs):
+    init(client, *args, retry=Retry(ConstantBackoff(10), 2), **kwargs)
+redis.Redis.__init__ = configure
+def unavailable(client, *args):
+    def fail():
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise redis.ConnectionError('offline')
+    return client.get_retry().call_with_retry(fail, lambda error: None)
+redis.Redis.smembers = unavailable
+runpy.run_path('register.py', run_name='__main__')
+"""
+    subprocess.run([sys.executable, "-u", "-c", code], cwd=path, timeout=6, check=True)
