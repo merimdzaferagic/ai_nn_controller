@@ -30,8 +30,10 @@ If you use the controller, please cite the [paper](https://arxiv.org/pdf/2606.20
 
 The stock stack neither builds nor starts this service. It runs in its own
 Compose project as a non-root process with a read-only filesystem and no
-network. It has no controller registration, subscriptions, MCP discovery,
-models, tool calls or commands. Storage defaults to memory. An explicit
+network. By default it has no controller registration, subscriptions, MCP discovery,
+models, tool calls or commands. Storage defaults to memory.
+[Local inspection and synthetic MCP reads](agentic_orchestrator/README.md#local-inspection)
+require separate opt-ins. An explicit
 [Compose override](agentic_orchestrator/README.md#optional-local-storage)
 adds a dedicated volume for advisory goals and startup recovery.
 The image also includes an [in-process advisory goal interface](agentic_orchestrator/README.md).

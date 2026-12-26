@@ -1,6 +1,6 @@
 # In-process advisory goals
 
-The [optional service](../README.md#optional-agentic-orchestrator) still starts
+The [optional service](../README.md#optional-agentic-orchestrator) starts by default
 with no assignments, listeners or background work. Its health check tests only
 PID 1. The image includes `goals.py` for direct use in Python. The lifecycle
 shell never accepts goals over the network, CLI or environment.
@@ -88,7 +88,7 @@ per independent store. Compose can provision the volume even for a disabled
 container. Only an enabled process opens the checkpoint. Omit the override
 for memory mode. Keep the volume (avoid `down -v`) and use the same project
 and override to recover it. The shell checks the store and records elapsed
-deadlines at startup, then waits for shutdown. It accepts no requests.
+deadlines at startup, then waits for shutdown. With default settings it accepts no requests.
 An unavailable, corrupt or incompatible store fails startup with code 1.
 Stop the service and preserve the directory for inspection. There is no
 migration, fallback to memory or automatic repair. Roll back by stopping
@@ -123,3 +123,96 @@ The checksum detects accidental damage. It cannot authenticate a writer or
 detect deletion or rollback of the whole store. Protect the volume and its
 backups accordingly. History is unbounded and read in full on each operation,
 so this adapter is intended for small books.
+
+## Local inspection
+
+The default Compose project stays offline and passes neither inspection flag.
+With the service enabled, set `AGENTIC_INSPECTION=true` inside the container
+to serve a JSON snapshot on a Linux abstract Unix socket. It writes one
+snapshot on connect and closes without reading input. Use a dedicated
+network namespace. Anyone sharing it can read the snapshot. No HTTP route,
+stock plugin or controller tool is installed.
+
+From the repository root, build and run the standalone image on Linux.
+Wait for the observe-only startup line in the logs before connecting.
+
+```sh
+docker build -t local-observer agentic_orchestrator
+docker run -d --name observer --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges -e AGENTIC_ORCHESTRATOR_ENABLED=true \
+  -e AGENTIC_INSPECTION=true local-observer
+docker logs observer
+docker exec observer python -I -S -c '
+import socket
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect("\0agentic_orchestrator.inspection.1")
+    print(s.makefile().read())'
+docker stop observer
+docker rm observer
+```
+
+The snapshot shows up to 32 local records in creation order and flags
+truncation. With persistence these are startup records. An external writer's
+later changes require a restart. Expiry is projected at read time without
+committing a new revision. Decisions and recommendations are null because
+this observer produces neither. The last event is historical even when a
+subsequent read fails. Check the reason and source timestamp (Unix seconds).
+
+### Synthetic measurement fixture
+
+For an isolated test only, add `-e AGENTIC_SYNTHETIC_MCP=true` to the run
+command above. Both flags accept only literal true or false. A synthetic
+read requires inspection. Keep network mode none and the store disabled.
+Before the inspection step, start this disposable fixture on the observer's
+loopback. It shares only the isolated network namespace. Stop and remove
+the fixture before stopping the observer.
+
+```sh
+docker build -t synthetic-read -f - . <<'DOCKER'
+FROM python:3.11-slim
+COPY controller_components/ai_nn_controller /pkg
+RUN pip install /pkg
+COPY --chmod=0444 tests/integration/inspection_fixture.py /fixture.py
+USER 10001:10001
+CMD ["python", "/fixture.py"]
+DOCKER
+docker run -d --name synthetic --network container:observer --read-only \
+  --cap-drop ALL --security-opt no-new-privileges synthetic-read
+# Repeat the inspection step after a poll, then clean up.
+docker stop synthetic
+docker rm synthetic
+```
+
+The fixed target is `127.0.0.1:8765/mcp/message`. The client uses the
+repository's JSON-RPC POST dialect, including its `initialized` spelling and
+empty envelope, followed by `tools/list` and `tools/call`. This is specific
+to the bundled server. Its SSE feed publishes status and tools. Neither
+that feed nor the convenience REST list implements a full standard MCP
+transport. No general MCP compatibility or authenticated identity is claimed.
+
+The fixture uses the existing generator and router, exposes only the message
+route and independently rejects calls outside `Synthetic_get_measurements`
+with integer `node_id=3`. Omitting the optional selector would otherwise
+return the entire map. The client checks the complete input schema on each
+poll and retry and accepts only a successful scoped result with finite gain
+and observation time. Names, discovery metadata and annotations grant no
+authority. The stock registry dispatches calls by name and its convenience
+route can bypass a message-only check. A live deployment would require
+separately reviewed identity and authorization across all dispatch paths.
+
+One poll runs at a time with a one-second deadline per attempt, at most
+one transport retry after 100 ms and a two-second pause between polls.
+Malformed replies fail closed. No URL or tool selection input is accepted.
+The observer has no command path. Remove the flags and recreate to disable.
+
+The local single-loop intake holds 32 pending telemetry scopes and 32
+critical events separately. Only newer telemetry for the same source,
+environment and identity replaces a pending sample. The latest 32 consumed
+scopes support duplicate suppression. Samples expire after five seconds,
+checked again at consumption. Cancellation, revocation and expiry take
+priority and block their scope. Overflow of critical capacity or the 32
+blocked scopes latches degradation and withholds all telemetry. Rebuild
+the intake only from resynchronized trusted state. There is no remote
+reset, critical event feed or replay. The synthetic poller supplies
+telemetry only. Restart clears transient observations and rediscovers
+the fixture without restoring any authority.
