@@ -21,25 +21,18 @@ def main():
         print("Invalid inspection configuration", file=sys.stderr)
         return 2
 
-    book = None
-    directory = os.getenv("AGENTIC_ORCHESTRATOR_STORE")
-    if directory is not None or inspect == "true":
-        from pathlib import Path
+    from datetime import datetime, timezone
+    from pathlib import Path
 
-        # Isolated Python omits the script directory. Load only image code.
-        sys.path.append(str(Path(__file__).resolve().parent.parent))
+    # Isolated Python omits the script directory. Load only image code.
+    sys.path.append(str(Path(__file__).resolve().parent.parent))
+    from agentic_orchestrator.memory import configure
 
-    if directory is not None:
-        from datetime import datetime, timezone
-        from agentic_orchestrator.storage import FileStore, PersistentGoalBook
-
-        try:
-            if not Path(directory).is_absolute():
-                raise ValueError("expected absolute store directory")
-            book = PersistentGoalBook(lambda: datetime.now(timezone.utc), {}, FileStore(directory))
-        except (OSError, ValueError):
-            print("Goal store unavailable or incompatible", file=sys.stderr)
-            return 1
+    try:
+        book, _memory = configure(os.environ, lambda: datetime.now(timezone.utc), {})
+    except (OSError, ValueError):
+        print("Goal or memory store unavailable or incompatible", file=sys.stderr)
+        return 1
 
     if inspect == "true":
         import asyncio
