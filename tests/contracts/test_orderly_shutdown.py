@@ -164,3 +164,16 @@ def test_idle_node_receiver_can_stop_without_a_message():
             assert 0 < n.command_subscriber.getsockopt(zmq.RCVTIMEO) <= 100
         finally:
             n.command_subscriber.close(0)
+
+
+def test_stock_shell_hands_pid_one_to_python():
+    import shlex
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    services = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]
+    for name in ("amp1_node", "amp2_node", "amp3_node", "roadm1_node",
+                 "roadm2_node", "roadm3_node", "aic_server"):
+        shell, flag, script = shlex.split(services[name]["command"])
+        assert (shell, flag) == ("sh", "-c")
+        assert shlex.split(script.split("&&")[-1])[:2] == ["exec", "python3"]
