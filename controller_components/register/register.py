@@ -4,7 +4,9 @@
 # - under the AGPL (see LICENSE)
 # - under a commercial licence (contact infoknex@tcd.ie)
 
+from copy import copy
 from time import sleep
+import redis
 from register_utils.RegisterInterface import RegisterInterface
 from register_utils import messages
 import sys
@@ -164,9 +166,24 @@ register = RegisterInterface()
 stop = threading.Event()
 
 
+class InterruptibleBackoff:
+    """Keep redis-py's retry schedule, but wake promptly during teardown."""
+
+    def __init__(self, backoff):
+        self.backoff = backoff
+
+    def reset(self):
+        self.backoff.reset()
+
+    def compute(self, failures):
+        if stop.wait(self.backoff.compute(failures)):
+            raise redis.ConnectionError("Register stopping")
+        return 0  # The wait above already applied this delay.
+
+
 def handle_msgs():
     while not stop.is_set():
-        if register.consumer.poll(100):
+        if register.consumer.poll(100) and not stop.is_set():
             handle_msg_arrival(register, register.read_msg())
 
 
@@ -180,6 +197,8 @@ def check_network_nodes_status():
         # Errors are caught per node, so one node's error neither skips the other nodes nor the
         # sleep (a pass without it would count every node down twice).
         for node_id in nodes:
+            if stop.is_set():
+                break
             try:
                 register.check_if_network_node_is_alive(node_id)
             except Exception as e:
@@ -190,6 +209,12 @@ def check_network_nodes_status():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    # redis-py exposes the policy but no public backoff setter. Copy it before
+    # adapting the delay so other clients retain their original retry policy.
+    retry = copy(getattr(register.redis_db, "get_retry", lambda: None)())
+    if hasattr(retry, "_backoff") and hasattr(register.redis_db, "set_retry"):
+        retry._backoff = InterruptibleBackoff(retry._backoff)
+        register.redis_db.set_retry(retry)
     workers = [threading.Thread(target=target, daemon=True)
                for target in (handle_msgs, check_network_nodes_status)]
     for worker in workers:
