@@ -4,7 +4,11 @@ import asyncio
 import json
 import time
 
+from .evidence import Evidence
 from .inspection import Event
+
+FIXTURE = "synthetic-fixture"
+SOURCE = "synthetic-probe"
 
 _TOOL = "Synthetic_get_measurements"
 _VERSION = "2024-11-05"
@@ -65,7 +69,7 @@ async def _sample(exchange):
         "protocolVersion": _VERSION, "capabilities": {},
         "clientInfo": {"name": "agentic-orchestrator", "version": "1"},
     })
-    _require(hello["serverInfo"] == {"name": "synthetic-fixture", "version": "1.0.0"})
+    _require(hello["serverInfo"] == {"name": FIXTURE, "version": "1.0.0"})
     _require(hello["protocolVersion"] == _VERSION and hello["capabilities"] == {"tools": {}})
     # This router accepts 'initialized' and emits a bare JSON-RPC envelope.
     ack = await exchange(dict(jsonrpc="2.0", method="initialized"))
@@ -86,8 +90,13 @@ async def _sample(exchange):
     _require(set(data) == {"node_id", "measurements"})
     _require(type(data["node_id"]) is int and data["node_id"] == 3)
     values = data["measurements"]
-    _require(set(values) == {"gain", "observed_at"})
-    event = Event("telemetry", _TOOL, "synthetic", "node:3", values["observed_at"], values["gain"])
+    _require(set(values) == {"gain", "observed_at", "valid_until", "source_id", "source_ref",
+                             "environment_type", "environment_id", "provenance"})
+    _require(values["environment_type"] == "synthetic" and values["environment_id"] == FIXTURE
+             and values["source_id"] == SOURCE and values["provenance"] == "fixture-v1")
+    evidence = Evidence(identity="node:3", kind="measurement", **values)
+    event = Event("telemetry", _TOOL, "synthetic", "node:3", evidence.observed_at,
+                  evidence.gain, evidence)
     event.validate(time.time())
     return event
 

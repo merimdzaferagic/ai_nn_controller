@@ -216,3 +216,44 @@ the intake only from resynchronized trusted state. There is no remote
 reset, critical event feed or replay. The synthetic poller supplies
 telemetry only. Restart clears transient observations and rediscovers
 the fixture without restoring any authority.
+
+### Evidence from the synthetic read
+
+Run the two-container fixture above and read the inspection socket. After
+a successful poll, `last_event` retains its historical shape. The additional
+`evidence` field contains a current record with local `ingested_at` and the
+source's immutable `evidence`. It is null on startup, expiry, failure,
+revocation or degradation. Times are Unix seconds. The source supplies a
+unique reference per observation, environment type and ID, source ID,
+provenance and the half-open interval [observed_at, valid_until). The scoped
+tool call fixes the resource to node 3. The fixture emits a new synthetic
+observation on each call. There is no model, policy, transaction or quality
+estimate attached to it. Unknown optional fields are null.
+
+The controller queues the measurement payload without the original envelope.
+An ordinary payload, a legacy two-field fixture or an ACK cannot establish
+the missing source, time or lineage. The reader abstains when required fields
+are missing or inconsistent. Rebuild both fixture and observer together.
+Neither a polling timestamp nor an HTTP request ID substitutes for source data.
+
+For direct use, trusted setup creates a separate in-memory `Ledger` for each
+(environment type, environment ID) namespace. Types are physical, simulated,
+twin and synthetic. Only the fixed synthetic namespace has a running adapter.
+Bind each source once as a measurement or receipt producer and keep its
+opaque process-local credential with that adapter. Credentials never travel
+in records. Separate ledgers share neither data nor credentials. These checks
+assume trusted setup and sources, and provide no remote authentication.
+
+Each ledger holds up to 32 records. A reference is unique within that
+dataset. A source must never reuse it. At capacity the oldest entry can
+leave only after the five-second maximum freshness window. Restart clears
+history and replay protection. Derived measurements name a transformation
+and distinct earlier source references from the same ledger and resource.
+They cannot outlive their parents. Optional confidence and fidelity range
+from zero through one. Model and policy versions are identifiers.
+
+`Ledger.outcome(receipt_ref, observation_ref)` needs an independently bound
+raw measurement taken after the ACK, with matching resource and explicit
+correlation, both still valid. It returns a separate observed gain or None.
+This establishes neither causation nor success. The fixture has no command
+path and never infers a correlation from timing.
