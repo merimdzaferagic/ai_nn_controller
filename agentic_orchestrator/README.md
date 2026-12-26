@@ -547,3 +547,51 @@ To adapt the DUMMY example, vary the fixture score from 1 to 10 using
 workflow, define its evidence contract, scope, version and independent
 reference cases together. Keep the input source separate from the
 reviewer. Do not relabel stock frames as trusted evidence.
+
+### Optional isolated Amp1 twin
+
+The adapter validates synthetic replies from an isolated test worker.
+It accepts no broker frames, device addresses or control requests.
+Neither stack starts a worker automatically.
+Only the adapter ships in the standalone image. Each worker runs in
+its own disposable container, on a fresh instance ID. Keep the Docker
+client outside both containers. Do not mount sockets, files or credentials.
+
+From the repository root, with Docker Compose and Python 3 installed,
+run the following in a fresh project. The explicit operator pipeline
+passes a single versioned JSON request and reply via standard I/O.
+The worker requires the exact canonical line emitted by the adapter.
+Both sides read at most 4097 bytes and reject frames over 4096 bytes.
+
+```sh
+orchestrator() {
+  docker compose -p amp1-review -f agentic_orchestrator/compose.yaml "$@"
+}
+AGENTIC_ORCHESTRATOR_ENABLED=true orchestrator up --build -d --wait
+docker build --network none -t amp1-twin:v1 agentic_orchestrator/twin_fixture
+
+adapter() {
+  orchestrator exec -T agentic_orchestrator python -S -m agentic_orchestrator.twin "$@"
+}
+check_worker() (
+  id=$(python3 -c 'import uuid; print("twin-" + uuid.uuid4().hex)')
+  adapter request "$id" "$1" |
+    docker run --rm -i --name "$id" --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges amp1-twin:v1 "$id" |
+    adapter review "$id" "$1"
+)
+adapter
+check_worker 1
+orchestrator down
+```
+
+Without arguments the adapter reports disabled. Its local profile pins the
+model and configuration digests, validity period and allowed inputs. The
+worker cannot change these constraints. An expired profile, missing reply,
+wrong instance or failed fixture check leads to abstention. Even a valid
+reply grants no authority. Check container errors separately and discard
+interrupted runs. Use a fresh ID on retry.
+There is no persisted state. The caller must enforce one use per ID.
+IDs and digests correlate trusted local fixtures and provide no sender
+authentication. Never import these results as observations, physical
+validation or authorization to act.
