@@ -595,3 +595,37 @@ There is no persisted state. The caller must enforce one use per ID.
 IDs and digests correlate trusted local fixtures and provide no sender
 authentication. Never import these results as observations, physical
 validation or authorization to act.
+
+## Independent shadow admission
+
+The [review module](../shadow_admission.py) is outside the planner and its
+Docker image. Neither the controller nor the optional service loads it.
+It needs no plugin, registration, network, storage or additional service.
+
+Every result has `authorized=False`. No result is a credential, command,
+receipt or observation of an effect. The default mode is off. Rebuild the
+snapshot for each review, including after revocation or restart. The caller
+owns the clock and current grant. This fixture has no revocation feed.
+
+The local policy checks intent, active goal, operator scope, fresh dummy
+evidence, the fixture's allowed range and a safe fallback. Expiry is exclusive. A twin
+prediction alone cannot supply an observation. Missing verification or
+unusable evidence leads to abstention. A direct path, failed constraint,
+conflict or incompatible proposal leads to denial.
+
+### Relationship to controller checks
+
+In `controller_components/ai_nn_controller/AicController.py`, both
+`send_manual_control` and `process_commands` use app validation, policy and
+arbitration. The independent fixture records their equivalents in `valid`,
+`safe` and `conflict`. It never invokes a handler or mutates a running
+arbitrator. An absent validator can pass, the policy engine checks a
+blocklist and arbitration can allow last-write-wins. None establishes
+operator scope, freshness, outcome safety or recovery. A conflict mitigator
+also sees only the queues it captures.
+
+These records simulate independent inputs. Python callers can fabricate
+them, retain old snapshots or skip review. The path label models a bypass
+test and provides no interception. Production enforcement would require
+authenticated current inputs and independent checks at the validated
+controller/app boundary across entry points. Legacy dispatch is unchanged.
