@@ -607,3 +607,65 @@ There is no persisted state. The caller must enforce one use per ID.
 IDs and digests correlate trusted local fixtures and provide no sender
 authentication. Never import these results as observations, physical
 validation or authorization to act.
+
+## Independent shadow admission
+
+From the repository root, run this offline example with Python 3.11 or later.
+The [review module](../shadow_admission.py) is outside the planner and its
+Docker image. Neither the controller nor the optional service loads it.
+It needs no plugin, registration, network, storage or additional service.
+
+```sh
+python -S - <<'PY'
+from dataclasses import replace
+from shadow_admission import Assessment, Grant, Intent, ShadowAdmission
+
+# Local fixture owner, independent of the planner
+scope = Intent(1, "goal-1", "synthetic", "node:3", "raise-score", "p1")
+grant = Grant("operator", scope, expires_at=110, revoked=False)
+checks = Assessment(
+    schema=1, intent=scope, path="validated-app", goal_active=True,
+    goal_expires_at=108, source="dummy:3", observed_at=100,
+    expected_score=8, fallback="hold", valid=True, safe=True, conflict=False,
+)
+review = ShadowAdmission(grant, checks, mode="shadow")
+
+# The planner can propose only these six fields
+proposal = dict(schema=1, goal="goal-1", environment="synthetic",
+                target="node:3", action="raise-score", policy="p1")
+print(review.evaluate(proposal, now=101))
+print(review.evaluate(dict(proposal, approved=True), now=101))
+print(replace(review, assessment=None).evaluate(proposal, now=101))
+PY
+```
+
+Expect admit (shadow-only), deny (schema), then abstain (unavailable).
+Every result has `authorized=False`. No result is a credential, command,
+receipt or observation of an effect. The default mode is off. Rebuild the
+snapshot for each review, including after revocation or restart. The caller
+owns the clock and current grant. This fixture has no revocation feed.
+
+The toy p1 policy permits review only for the exact Amp1 intent above
+with a matching active goal and unexpired operator scope. It requires a
+dummy observation less than five synthetic seconds old, an independently
+estimated score of 7–10 and a hold fallback. Expiry is exclusive. A twin
+prediction alone cannot supply an observation. Missing verification or
+unusable evidence leads to abstention. A direct path, failed constraint,
+conflict or incompatible proposal leads to denial.
+
+### Relationship to controller checks
+
+In `controller_components/ai_nn_controller/AicController.py`, both
+`send_manual_control` and `process_commands` use app validation, policy and
+arbitration. The independent fixture records their equivalents in `valid`,
+`safe` and `conflict`. It never invokes a handler or mutates a running
+arbitrator. An absent validator can pass, the policy engine checks a
+blocklist and arbitration can allow last-write-wins. None establishes
+operator scope, freshness, outcome safety or recovery. A conflict mitigator
+also sees only the queues it captures.
+
+These records simulate independent inputs. Python callers can fabricate
+them, retain old snapshots or skip review. The path label models a bypass
+test and provides no interception. Production enforcement would require
+authenticated current inputs and independent checks at the validated
+controller/app boundary across entry points. Legacy dispatch is unchanged.
