@@ -46,6 +46,8 @@ and the caller-driven local examples for
 [shadow scheduling](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
 [offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
 including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
+[Local planner cooperation](agentic_orchestrator/README.md#local-planner-cooperation)
+compares one and two synthetic reviewers outside the service image.
 [Planning commitments](agentic_orchestrator/README.md#local-planning-commitments)
 flag claims that fit alone but not together. They are advice outside the service
 image and never replace command arbitration or admission.

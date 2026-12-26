@@ -356,6 +356,94 @@ must preserve the existing Store transaction, revision, retry, namespace
 and version guarantees. Add explicit option validation and run the same
 contract tests for each implementation, including restart and failure.
 
+## Local planner cooperation
+
+Run this example from the repository root with Python 3.11. The fixture owner
+binds each planner to one goal, resource, environment, measurement source and
+counterparty. Only the owner passes the exact Peer handle to receive. A name
+or role in a message cannot stand in for that handle. The second planner sees
+the first recommendation and can disagree. Neither receives the books or a
+tool interface.
+
+```python
+import asyncio
+from datetime import datetime, timezone
+
+from agentic_orchestrator.commitments import Capacity, Claim, CommitmentBook
+from agentic_orchestrator.cooperation import Exchange, Peer
+from agentic_orchestrator.evidence import Evidence, Ledger
+from agentic_orchestrator.goals import GoalBook, Proposal
+
+
+def utc(t=100):
+    return datetime.fromtimestamp(t, timezone.utc)
+
+
+class Reviewer:
+    capabilities = ("review",)
+
+    async def plan(self, request, prior):
+        if request.measurement.gain > 2:
+            return "observe"
+        return prior.intent if prior else "review"
+
+
+scope = ("lab", "pool")
+goals = GoalBook(utc, {"alice": ("operator", {scope})})
+goals.create("alice", Proposal("goal", "alice", "operator", *scope, "Inspect", (),
+             5, 2, 5, utc(), utc(150), "p1", "trace", "line", "active"), "create")
+ledger = Ledger("synthetic", "lab", lambda: 100)
+ledger.append(ledger.bind("sensor", "measurement"),
+              Evidence("synthetic", "lab", "sensor", "sample", "pool",
+                       "measurement", 100, 105, "fixture", 1.0))
+book = CommitmentBook(utc, goals, {"app": "alice"}, "meter", enabled=True)
+book.qualify(Capacity(*scope, 10, False, 1, "meter", "p1", utc(), utc(150)))
+book.propose("alice", Claim("job", "goal", 1, "alice", "app", *scope,
+                            utc(), utc(140), 6, "p1", "corr"))
+
+
+async def compare():
+    for routes in [(("a", "desk"),), (("a", "b"), ("b", "a"))]:
+        peers = tuple(Peer(name, target, scope, Reviewer(), "goal", "sensor")
+                      for name, target in routes)
+        run = Exchange(goals, ledger, book, lambda: 100, "job", "sample",
+                       peers, budget=2, enabled=True)
+        for peer in peers:
+            message = await run.step()
+            assert message and run.receive(peer, message)
+        print(run.spent, run.reason, run.authorized)
+
+
+asyncio.run(compare())
+```
+
+With identical evidence and a ceiling of two decisions, the outputs are
+`1 review False` and `2 review False`. Each participant has one scheduler
+step with two symbolic tokens. The pair adds one review and one delivery.
+This comparison measures work only. The caller must budget any new sessions
+separately. Each session has a fresh local identity, one pending slot, at
+most two accepted messages and no forwarding or retries. The pair's return
+message ends the review. The solo destination `desk` is reserved for the caller.
+
+Use trusted, cooperative Python adapters advertising only the local review
+capability. This check is separate from application MCP discovery. The
+scheduler supplies a synthetic measurement and accepts only `review` or
+`observe`. Use the same trusted clock and GoalBook throughout. The timeout
+bounds each scheduler wait and the session deadline, checked on caller steps
+and delivery. A blocked event loop cannot preempt arbitrary Python. Call
+`disconnect(peer)` or `disable()` to withdraw a session. Pending work is
+discarded. Recreate bindings and requalify evidence after restart.
+
+Only unanimous advice on a still eligible proposal yields an intent. Other
+reasons, including disagreement, silence and unknown outcomes, mean hold.
+Receipt records advice only. Commitment review can refresh expired records,
+but this example never reserves capacity or verifies an effect. Decisions
+are historical, confer no permission and cannot replace independent assurance.
+The example defaults off, stays outside the service image and provides no
+transport, peer authentication, persistent replay history or execution.
+
+Run `python -m pytest -q tests/contracts/test_orchestrator_cooperation.py`.
+
 ## Local planning commitments
 
 `commitments.CommitmentBook` records which goal plans to use how much of a
