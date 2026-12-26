@@ -39,6 +39,25 @@ volume. Preserve atomic revision and retry recovery. Never derive authority
 from a checkpoint, resume actions or use registration Redis for goals. See the
 [standalone commands](README.md#optional-agentic-orchestrator).
 
+Keep [goals](agentic_orchestrator/README.md#in-process-advisory-goals),
+[storage](agentic_orchestrator/README.md#optional-local-storage) and
+[read-only inspection](agentic_orchestrator/README.md#local-inspection) separate
+from generated application MCP operations. Tool discovery grants no authority.
+See [synthetic evidence](agentic_orchestrator/README.md#evidence-from-the-synthetic-read)
+and the caller-driven local examples for
+[retrieval](agentic_orchestrator/README.md#optional-exact-retrieval),
+[shadow scheduling](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
+[offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
+including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
+The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
+uses a separate network-disabled worker.
+
+Two offline examples at the repository root stay outside the service image.
+Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
+is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
+defaults to off and can change only a toy score with separate fixture approval.
+Neither example enforces operational policy.
+
 ## Shared advisory contracts
 
 Extension developers can import passive records from
@@ -56,6 +75,9 @@ The extension rules above still apply.
 
 ```
 .
+├── agentic_orchestrator/         ← Optional standalone process and local examples
+├── shadow_admission.py           ← Offline shadow review
+├── guarded_dummy.py              ← Offline one-shot dummy application
 ├── control_applications/          ← Your control apps go here
 │   └── control_application_v2_example/   ← Reference implementation; copy this
 │       ├── aic_app.py             ← App class definitions + AicController entrypoint
