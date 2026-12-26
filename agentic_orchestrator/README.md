@@ -355,3 +355,78 @@ and trusted assignments and returns a GoalBook. Durable implementations
 must preserve the existing Store transaction, revision, retry, namespace
 and version guarantees. Add explicit option validation and run the same
 contract tests for each implementation, including restart and failure.
+
+## Synthetic shadow scheduler
+
+The in-process entry point is `scheduler.configure`. Trusted embedding code
+supplies a settings mapping, an existing goal book, optional exact memory,
+a synthetic ledger and a shared UTC clock. The lifecycle shell and inspection
+loop stay idle with respect to scheduling. They have no assigned goals or
+automatic input bridge. Setting a variable on the stock stack does nothing.
+
+Run this example from the repository root with Python 3.11.
+
+```python
+import asyncio
+from datetime import datetime, timedelta, timezone
+from agentic_orchestrator.evidence import Evidence, Ledger
+from agentic_orchestrator.goals import GoalBook, Proposal
+from agentic_orchestrator.memory import Namespace
+from agentic_orchestrator.scheduler import configure
+
+now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+book = GoalBook(lambda: now, {"alice": ("operator", {("lab", "x")})})
+book.create("alice", Proposal(
+    "g", "alice", "operator", "lab", "x", "Review gain", (), 10, 3, 5,
+    now, now + timedelta(minutes=1), "v1", "c", "l", "active",
+), "create")
+ledger = Ledger("synthetic", "lab", now.timestamp)
+sensor = ledger.bind("sensor", "measurement")
+t = now.timestamp()
+ledger.append(sensor, Evidence("synthetic", "lab", "sensor", "sample", "x",
+                               "measurement", t, t + 5, "fixture", gain=2))
+for mode in (None, "off", "mock", "off", "mock", "deterministic"):
+    settings = {} if mode is None else {"AGENTIC_SHADOW": mode}
+    scheduler = configure(settings, book, None, now.timestamp)
+    if mode in (None, "off"):
+        assert scheduler is None
+        continue
+    scheduler.bind(ledger, Namespace("observer", "synthetic", "lab"))
+    assert scheduler.offer("g", "sample", observe_at=t + 2) == "queued"
+    decision = asyncio.run(scheduler.step())
+    assert decision.trigger == "goal"
+    assert decision.intent == ("review" if mode == "mock" else None)
+    print(mode, decision)
+```
+
+- Use one event loop. Offer each new measurement by reference, including
+  after a goal revision. Call `step()` on events and at observation deadlines
+  (UTC seconds). It selects one due preferred active goal by descending
+  priority then ascending ID. An observation deadline requests another
+  review of current evidence. Callers must supply fresh evidence and drive
+  the clock. There are no scheduled wakeups or automatic retries.
+- Each goal retains one latest sample and the earliest pending deadline.
+  A new revision starts a new comparison. Absolute gain deviation from
+  the first selected sample triggers at 1 and rearms at or below 0.5.
+  A 250 ms minimum interval separates reviews within a revision.
+  Call `cancel(goal_id)` to stop local work for the session. GoalBook
+  withdrawal also invalidates pending results. Its normal inspect operation
+  can record expiry. Use the same trusted namespace and clock throughout.
+- For custom limits or an injected cooperative async test double, construct
+  `Scheduler(book, ledger, space, clock, memory, adapter=...)` directly.
+  By default a session tracks up to 32 goal IDs including cancelled IDs,
+  with one outstanding adapter task, a one-second response timeout and
+  32 symbolic tokens. Each attempt spends one goal budget unit. The mock
+  reserves one token per measurement, memory reference and reply. These
+  are fixture units. No provider tokenizer or real inference is involved.
+  Timeouts cancel the task and retain its slot until it exits. Blocking
+  Python code and synchronous local store reads cannot be preempted.
+- Deterministic mode reports a trigger with `no_backend`. Only exact
+  `review` and `observe` replies can become advisory intents. A changed
+  selection, superseded measurement, changed memory result or failed
+  re-read withholds the intent. Consume decisions immediately. Results
+  carry no authority and have no execution path. There is no tool call,
+  policy learning, remote adapter or app integration.
+- Restart with a fresh scheduler to clear all local work and accounting.
+  Never restore pending decisions. Omit the setting or use `off` to
+  disable the factory. Stop any previous session before replacing it.
