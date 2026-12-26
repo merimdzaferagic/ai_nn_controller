@@ -669,3 +669,58 @@ them, retain old snapshots or skip review. The path label models a bypass
 test and provides no interception. Production enforcement would require
 authenticated current inputs and independent checks at the validated
 controller/app boundary across entry points. Legacy dispatch is unchanged.
+
+## Guarded dummy application
+
+The [offline fixture](../guarded_dummy.py) has one operation, raising a toy
+score from 7 to 8 once. It runs in memory outside the service image and stock
+stack. No flag in either stack enables it. From the repository root with
+Python 3.11 or later, run this complete example.
+
+```sh
+python -S - <<'PY'
+from dataclasses import asdict
+from guarded_dummy import DummyFixture
+from shadow_admission import Assessment, Intent
+
+# Trusted synthetic owner supplies the approval, clock and current assessment.
+owner = DummyFixture(mode="guarded")
+scope = Intent(1, "goal-1", "synthetic", "node:3", "raise-score", "p1")
+owner.approve(scope, expires_at=110)
+owner.update(Assessment(
+    schema=1, intent=scope, path="validated-app", goal_active=True,
+    goal_expires_at=108, source="dummy:3", observed_at=100,
+    expected_score=8, fallback="hold", valid=True, safe=True, conflict=False,
+), now=101)
+
+# Give the planner only the application interface.
+app = owner.application
+proposal = asdict(scope)
+assert app.raise_score(dict(proposal, approved=True)).status == "denied"
+assert owner.score == 7
+result = app.raise_score(proposal)
+print(result)
+assert result.status == "verified" and result.observed_score == owner.score == 8
+assert not app.raise_score(proposal).acknowledged
+PY
+```
+
+The default `off` and `observe` modes leave the score alone. With the same
+inputs, `shadow` runs the p1 checks without mutation. Only `guarded` can
+consume an independent, single-use synthetic approval. The application
+rechecks that exact scope against the proposal and current assessment under
+the same lock as the update. It accepts no prior verdict or command payload.
+All [shadow checks](#independent-shadow-admission) apply, with the predicted
+score restricted to exactly 8.
+
+The owner advances synthetic time with `update` before each new step.
+Time never advances automatically. Use `update(None, now=...)` when evidence
+is unavailable. Call `revoke()` to close the fixture before discarding it.
+Start a new fixture for a new exercise. No approval or state is restored.
+A missing or mismatched post-operation reading means `uncertain` even with
+an acknowledgement. Stop and inspect the state without retry or automatic undo.
+
+This models a trusted owner and a data-only planner. Python code with owner
+access can fabricate inputs. The example authenticates nobody and has no
+MCP, broker, controller or device connection. Operational enforcement across
+real entry points would require a separate design.
