@@ -1,6 +1,7 @@
 """Local synthetic workflow reviews. No dispatch or operational policy."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 from types import MappingProxyType
 
 from .evidence import MAX_AGE
@@ -33,6 +34,7 @@ class _Fixture:
     low: bool
     replay: tuple[tuple[int, bool], ...]
     holdout: tuple[tuple[int, bool], ...]
+    revision: str = "cutoff-v1"
 
 
 def _key(item):
@@ -69,6 +71,11 @@ class Approval:
     lesson: Lesson
     reviewer: str
     at: int
+    evaluator: str | None = None
+
+    def __post_init__(self):
+        if self.evaluator is None and type(self.lesson) is Lesson:
+            object.__setattr__(self, "evaluator", evaluator(*_key(self.lesson)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +97,12 @@ def _select(name, version, scope):
         if fixture is not None:
             return fixture
     raise ValueError("unknown workflow, version or scope")
+
+
+def evaluator(name, version, scope):
+    """Local comparison label for frozen data and scoring revision, not a signature."""
+    fixture = _select(name, version, scope)
+    return sha256(repr(fixture).encode("ascii")).hexdigest()
 
 
 def _valid(item, now, skill):
@@ -123,6 +136,7 @@ def review(*, mode="off", name=None, version=None, scope=None, now=None,
     if approval is not None and not (
         type(approval) is Approval and type(approval.reviewer) is str
         and approval.reviewer == "reviewer" and type(approval.at) is int
+        and type(approval.evaluator) is str and approval.evaluator == evaluator(name, version, scope)
         and lesson.observed_at <= approval.at <= now
         and _valid(approval.lesson, now, fixture.skill) and approval.lesson == lesson
     ):
@@ -193,4 +207,7 @@ class _Session:
         self._advance(now)
         key = _key(_select(name, version, scope).skill)
         record = self._approved.get(key)
+        if record and record.evaluator != evaluator(*key):
+            del self._approved[key]
+            return None
         return record.lesson if record else None

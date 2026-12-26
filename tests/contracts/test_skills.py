@@ -183,3 +183,30 @@ def test_session_rejects_approval_predating_submission_and_out_of_order_updates(
         with pytest.raises(ValueError):
             session.submit(replace(lesson, observed_at=t), now=102)
     assert session.guidance(lesson.name, lesson.version, lesson.scope, now=102) == lesson
+
+
+def test_approval_cannot_follow_a_passing_evaluator_change(monkeypatch):
+    from agentic_orchestrator import skills
+
+    lesson = low_signal()
+    key = lesson.name, lesson.version, lesson.scope
+    session = skills.configure("synthetic")
+    session.submit(lesson, now=101)
+    approval = skills.Approval(lesson, "reviewer", 101)
+    session.approve(approval, now=101)
+    assert session.guidance(*key, now=101) == lesson
+
+    # Simulate trusted code replacement, never a caller-supplied evaluator.
+    original = skills._REGISTRY[key]
+    changed = replace(original, holdout=((0, True), (3, True), (4, False), (8, False)))
+    with pytest.raises(TypeError):
+        skills._REGISTRY[key] = changed
+    monkeypatch.setattr(skills, "_REGISTRY", {key: changed})
+    assert review(name=lesson.name, version=lesson.version, scope=lesson.scope,
+                  lesson=lesson).status == "verified"
+    assert session.guidance(*key, now=102) is None
+    with pytest.raises(ValueError):
+        session.approve(approval, now=102)
+    fresh = replace(approval, at=102, evaluator=skills.evaluator(*key))
+    session.approve(fresh, now=102)
+    assert session.guidance(*key, now=102) == lesson

@@ -500,3 +500,14 @@ verification. Duplicate or older submissions raise. Approval must match
 the current candidate, cannot predate submission, and repeats both checks.
 Expiry removes both records. Discard the session when disabling or
 restarting. The one-shot `review` API never writes a session.
+
+Constructing a local approval stamps the current evaluator identity,
+including the scoring revision and frozen reference cases. A changed
+identity invalidates guidance even when the new scores are perfect.
+Create a fresh reviewer record after reviewing the new evaluation. Bump
+the scoring revision when changing evaluator logic. The identity is a
+local comparison label and provides no authentication.
+
+Candidate and approval records live only in this session. Each expires
+with the lesson at observation time plus five seconds. Approval never
+renews evidence freshness. The independent evidence ledger is untouched.
