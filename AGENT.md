@@ -52,11 +52,13 @@ including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-f
 The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
 uses a separate network-disabled worker.
 
-Two offline examples at the repository root stay outside the service image.
+Three offline examples at the repository root stay outside the service image.
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
 is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
 defaults to off and can change only a toy score with separate fixture approval.
-Neither example enforces operational policy.
+The [reconciliation example](agentic_orchestrator/README.md#offline-receipt-reconciliation)
+separates its acknowledgement from a measured outcome. These examples do not
+enforce operational policy.
 
 ## Shared advisory contracts
 
@@ -78,6 +80,7 @@ The extension rules above still apply.
 ├── agentic_orchestrator/         ← Optional standalone process and local examples
 ├── shadow_admission.py           ← Offline shadow review
 ├── guarded_dummy.py              ← Offline one-shot dummy application
+├── dummy_reconciliation.py       ← Offline receipt and observation journal
 ├── control_applications/          ← Your control apps go here
 │   └── control_application_v2_example/   ← Reference implementation; copy this
 │       ├── aic_app.py             ← App class definitions + AicController entrypoint

@@ -654,3 +654,36 @@ This models a trusted owner and a data-only planner. Python code with owner
 access can fabricate inputs. The example authenticates nobody and has no
 MCP, broker, controller or device connection. Operational enforcement across
 real entry points would require a separate design.
+
+## Offline receipt reconciliation
+
+The [receipt reader](../dummy_reconciliation.py) tracks a request to the
+[guarded dummy application](#guarded-dummy-application). It treats the
+application receipt and an independent measurement as separate inputs.
+
+Use a fresh owner and unique IDs per exercise. Only the owner sets
+availability (default false), advances the synthetic clock and supplies
+measurements. It passes only the intent fields to the guarded application.
+The request links orchestrator intent and client request IDs to the
+application and observer instances. Events must reference the actual
+submitted request object. Only the issued receipt is accepted. These
+in-process checks prevent accidental replay across exercises. They do
+not authenticate Python callers or implement a wire protocol.
+
+* With availability absent or admission denied, the episode records
+  `no-delivery`. With `drop=True` the request is lost before the call.
+  The reader sees `unknown` until a fresh reading confirms the initial state.
+  This inference depends on the closed fixture having no other writer
+  or pending delivery.
+* A lost reply after the call also leaves `unknown`. An ACK alone gives
+  `delivered`. A separate meter reading must be newer than submission
+  and any accepted reading, no later than now and less than five ticks
+  old. A disagreement with local state is `partial` and needs another
+  reading. A matching reading gives `verified` even if the ACK arrives later.
+  The reader ignores the application's own verdict and readback.
+* Every attempt closes submission, including a drop or refusal. There is
+  no retry, automatic undo or next action in this exercise. Escalate
+  unresolved results. Only the reader restarts. The episode, clock,
+  consumed approval and toy state remain in memory. Losing the process
+  loses this journal. Treat the outcome as unknown and do not reconstruct
+  or repeat the request. There is no durable or exactly-once guarantee.
