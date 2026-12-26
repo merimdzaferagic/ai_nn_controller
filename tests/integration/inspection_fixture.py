@@ -1,6 +1,7 @@
 """Loopback-only test server. Run in a disposable, network-none namespace."""
 
 import time
+import uuid
 
 from fastapi import FastAPI, HTTPException
 from ai_nn_controller.mcp.fastapi_integration import create_mcp_router
@@ -10,12 +11,17 @@ from ai_nn_controller.mcp.tool_registry import MCPToolRegistry
 
 
 class Synthetic:
-    read_measurements = {3: ["gain", "observed_at"]}
+    read_measurements = {3: ["gain", "observed_at", "valid_until", "source_id", "source_ref",
+                             "environment_type", "environment_id", "provenance"]}
 
     @staticmethod
     def get_measurements(app):
         assert app == "Synthetic"
-        return {3: {"gain": 4, "observed_at": time.time()}}
+        observed = time.time()
+        return {3: {"gain": 4, "observed_at": observed, "valid_until": observed + 5,
+                    "source_id": "synthetic-probe", "source_ref": uuid.uuid4().hex,
+                    "environment_type": "synthetic", "environment_id": "synthetic-fixture",
+                    "provenance": "fixture-v1"}}
 
 
 class ScopedServer(MCPServer):
