@@ -687,3 +687,41 @@ not authenticate Python callers or implement a wire protocol.
   consumed approval and toy state remain in memory. Losing the process
   loses this journal. Treat the outcome as unknown and do not reconstruct
   or repeat the request. There is no durable or exactly-once guarantee.
+
+## Offline cancellation and re-enable
+
+The [lifecycle owner](../dummy_lifecycle.py) composes the guarded dummy
+application and the reconciliation episode, both unchanged. It holds the
+mode, synthetic clock, pending requests and journal for one local process.
+It is outside the service image and the stock stack. The service flag and
+this mode are unrelated.
+
+* `queue` records a proposal and `approve` is a separate owner step. A mode
+  never grants approval. Every `set_mode` call, including one that repeats
+  the current mode, starts a generation and withdraws all earlier open work.
+  An unrecognized mode switches to `off` and raises `ValueError`.
+* Cancellation, revocation, expiry and mode changes close the fixture under
+  the same lock as its only score change. They never wait for the rest of a
+  running submission. A stop prevents a pending change. It cannot undo a
+  completed change or resolve an unknown outcome.
+* A withdrawal records why authority ended, when, and whether submission
+  had begun. The first reason is kept. It says nothing about the effect, so
+  read `outcome` for that. Settled records are not relabelled.
+* `advance` moves the clock, withdraws elapsed approvals and discards
+  evidence a running submission was using. Supply a fresh assessment to
+  each `submit`. Each request gets one attempt, including after a refusal.
+* `held` means another request is still unknown, delivered or partial.
+  Reconcile it with a fresh independent reading. Reading works in every mode.
+  Nothing is retried, replayed or undone. Unusable readings change nothing.
+* `fallback` only advises. It escalates an open or missing record and holds
+  when off or when the candidate lacks the configured separate owner, the
+  request's observer, matching scope, fresh evidence or a healthy, feasible
+  state. A recommendation has `authorized=False` and starts nothing.
+
+The journal keeps 32 requests without eviction and refuses more. Replacing
+a reader keeps it. Stopping, crashing or restarting the observe-only service
+does not affect it. Losing the owner process loses the journal, clock and
+withdrawals. A new owner starts empty, cannot recognize earlier identities
+and must not reconstruct them. Escalate instead. There is no process
+recovery, authentication or exactly-once guarantee, and Python code with
+owner access can bypass these rules. This is not an operational stop control.
