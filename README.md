@@ -46,6 +46,9 @@ and the caller-driven local examples for
 [scheduling advisory reasoning](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
 [offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
 including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
+[Markdown skill packages](agentic_orchestrator/README.md#markdown-skill-packages)
+hold versioned advice and can name a registered local handler. They are off by
+default and stay outside the service image.
 [Local planner cooperation](agentic_orchestrator/README.md#local-planner-cooperation)
 compares one and two synthetic reviewers outside the service image.
 [Planning commitments](agentic_orchestrator/README.md#local-planning-commitments)
