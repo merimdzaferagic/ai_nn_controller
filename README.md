@@ -436,6 +436,8 @@ and the version 1.0 validation rules.
 │   ├── cli.py                       # Interactive CLI
 │   └── examples.py                  # Usage examples
 │
+├── controller_dashboard/             # Optional local read-only page (python -m controller_dashboard)
+│
 ├── controller_components/            # Core framework components
 │   ├── ai_nn_controller/           # Control plane package (northbound)
 │   │   ├── AicApp.py                # Base class for control apps
@@ -520,6 +522,10 @@ docker compose down
 - **ReDoc**: http://localhost:8000/redoc
 - **Health Check**: http://localhost:8000/health
 - **List Apps**: http://localhost:8000/apps
+
+For a read-only overview page, run `python -m controller_dashboard` from the repository root and open
+http://127.0.0.1:8090. It is optional and available on the local machine only. See the
+[dashboard guide](controller_dashboard/README.md).
 
 ---
 
