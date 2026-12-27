@@ -270,6 +270,60 @@ correlation, both still valid. It returns a separate observed gain or None.
 This establishes neither causation nor success. The fixture has no command
 path and never infers a correlation from timing.
 
+### Metric observations
+
+`observation.metrics` describes any declared metric, not only gain. These types
+are for direct use in Python. The service does not load or configure a source.
+
+A `Source` declares everything one source may report: its producer, environment,
+metrics and resources. A `Metric` has a key, a type (`number`, `integer`, `boolean`
+or `state`), a unit, optional bounds, allowed label values and a maximum age. A
+`MetricObservation` carries one value with its own ID and three times. `measured_at`
+comes from the source, `received_at` from this process, and the sample is valid until
+just before `valid_until`. `receipt_id` can name a related command receipt. It is
+separate from the observation ID and does not show that a command had an effect.
+
+`NoSample` says why there is no value. `unavailable` means the source could not be
+read, `unknown` that it answered without a usable sample, and `stale` that its latest
+sample is no longer valid. It has no value field and cannot be stored as evidence.
+
+A `MetricLedger` holds observations for one environment. It refuses samples that do
+not match the declaration, lack a measurement time, lie in the future, have expired or
+repeat an ID. Set `trusted_time=False` for a source that supplies no measurement times.
+Such a source cannot be bound, because time of receipt is not time of measurement.
+Derived samples name earlier samples from the same source and resource and cannot
+outlive them. A ledger holds 256 records by default, 1024 at most, from up to 32
+sources, and only expired records make room for new ones.
+
+`encode` and `decode` use canonical JSON marked `metric-observation/1`. Version 1
+`Evidence` is unchanged. `from_evidence` and `to_evidence` convert only an
+unlabelled gain in dB, and refuse receipts and every other metric.
+
+`ObservationSource` is the interface for adapters: `discover`, `read`, `health` and
+`close`. A source that can push also offers `subscribe`. None of them can write.
+`SourceRegistry` builds sources from JSON and accepts only type names registered in
+reviewed code. Without configuration it returns no sources.
+
+```python
+import asyncio
+import json
+from agentic_orchestrator.observation.metric_ledger import MetricLedger
+from agentic_orchestrator.observation.sources import Selection, SourceRegistry
+
+config = json.dumps({"version": 1, "sources": [{
+    "type": "fixture",
+    "source": {"source_id": "probe", "producer": "dummy", "environment_type": "synthetic",
+               "environment_id": "lab", "trusted_time": True,
+               "metrics": [{"key": "rx.power", "type": "number", "unit": "dBm"}],
+               "resources": [{"node": "3", "resource": "node:3"}]},
+    "options": {"values": [{"metric": "rx.power", "node": "3", "value": -17.5}]}}]})
+source, = SourceRegistry().configure(config)
+ledger = MetricLedger("synthetic", "lab")
+sample, = asyncio.run(source.read(Selection()))
+ledger.append(ledger.bind(source.source), sample)
+assert ledger.current(sample.observation_id).value == -17.5
+```
+
 ## Optional exact retrieval
 
 Goal storage and historical references have independent selectors. Set them
@@ -1019,7 +1073,7 @@ anything.
 |---|---|---|
 | `runtime` | `Service`, its configuration and backend selection | yes |
 | `goal_lifecycle` | `goals`, `storage` | yes |
-| `observation` | `evidence`, `intake`, `inspection`, `mcp` | yes |
+| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
 | `reasoning` | `scheduler` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
