@@ -691,8 +691,13 @@ the updated register accepted legacy registrations and heartbeats. Legacy runner
 lack the new retry and recovery behavior. Mixed versions have only been tested
 in simulation, with no physical equipment validation.
 
-1. Upgrade the register first. An older register may reject a retried initial
-   registration as a duplicate if the first reply was lost.
+1. Upgrade the register and message broker first. An older register may reject a
+   retried initial registration as a duplicate if the first reply was lost. An
+   updated node with `command_acknowledgments = True` exits with
+   `Invalid broker configuration` if the register predates acknowledgments.
+   When keeping an older `register.conf`, add `recv_command_results = 5564` and
+   `pub_command_results = 5565` before starting the updated register. Without
+   them it rejects every node registration.
 2. Update one node at a time from the same approved revision. Rebuild its existing
    Docker image from the repository root as in Step 4, or run
    `python -m pip install ./controller_components/controlled_entity` from that
@@ -703,6 +708,8 @@ in simulation, with no physical equipment validation.
 4. Verify registration, fresh telemetry and command acknowledgments where supported
    before continuing. If checks fail, pause the rollout and restore the previous
    image or package and configuration, observing the same ID expiry rule.
+   To roll back the register as well, first restore any nodes that use
+   acknowledgments.
 
 `NODE_REGISTER_TIMEOUT` sets the wait per reply in seconds (default `3`, finite
 and positive). The runner retries on timeout and polls in intervals of at most

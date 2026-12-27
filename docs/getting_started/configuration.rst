@@ -30,11 +30,24 @@ the central configuration:
    databus_ip_address = node_msg_broker
 
    # Port mappings
-   recv_measurements = 5555    # Nodes PUSH measurements here
-   pub_measurements = 5554     # Apps SUB to measurements here
-   recv_commands = 5556        # Apps PUSH commands here
-   pub_commands = 5557         # Nodes SUB to commands here
-   register_sub = 5558         # Registration port (REQ/REP)
+   # Nodes PUSH measurements here
+   recv_measurements = 5555
+   # Apps SUB to measurements here
+   pub_measurements = 5554
+   # Apps PUSH commands here
+   recv_commands = 5556
+   # Nodes SUB to commands here
+   pub_commands = 5557
+   # Nodes PUSH command results here
+   recv_command_results = 5564
+   # Apps SUB to command results here
+   pub_command_results = 5565
+   # Registration port (REQ/REP)
+   register_sub = 5558
+
+Every setting is required. Keep comments on their own lines, because the parser
+ignores any line that contains ``#``. An older ``register.conf`` needs the two
+command result settings before it is used with the current register.
 
 AIC App Configuration
 ~~~~~~~~~~~~~~~~~~~~~
