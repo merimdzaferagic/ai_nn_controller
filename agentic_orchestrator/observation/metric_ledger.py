@@ -40,6 +40,10 @@ class MetricLedger:
     def records(self):
         return tuple(self._records.values())
 
+    def find(self, observation_id):
+        """Return a stored record even if it has expired. Use current() for evidence."""
+        return self._records.get(observation_id)
+
     def append(self, credential, record):
         _require(type(record) is MetricObservation, "expected metric observation")
         source = self._sources.get(credential)

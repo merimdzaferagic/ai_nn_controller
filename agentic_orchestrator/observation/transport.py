@@ -109,17 +109,27 @@ class PolledSource:
     row has values and, if known, time, identity and stale. A row without a time
     field is unqualified and never becomes an observation. Poll time is never used
     as measurement time.
+
+    The `time` and `identity` options name fields in which the node itself reports when
+    it acquired a sample and which one it is. A node that sends a cached reading again
+    then repeats both, however fresh the message around it is.
     """
 
     OPTIONS = frozenset()
 
     def __init__(self, source, options, clock=time.time, *, token=None):
         _require(type(options) is dict and {"origin", "fields"} <= set(options)
-                 <= {"origin", "fields", "timeout"} | self.OPTIONS, "invalid options")
+                 <= {"origin", "fields", "timeout", "time", "identity"} | self.OPTIONS,
+                 "invalid options")
         fields = options["fields"]
         _require(type(fields) is dict and set(fields) == {m.key for m in source.metrics}
                  and all(type(f) is str and 0 < len(f) <= 256 for f in fields.values())
                  and len(set(fields.values())) == len(fields), "map each metric to its own field")
+        own = [options[key] for key in ("time", "identity") if key in options]
+        _require(len(own) in (0, 2) and all(type(f) is str and 0 < len(f) <= 256 for f in own)
+                 and len({*own, *fields.values()}) == len(own) + len(fields),
+                 "name separate time and identity fields, or neither")
+        self._own = tuple(own)
         self._timeout = options.get("timeout", 5)
         _require(_number(self._timeout) and 0 < self._timeout <= MAX_TIMEOUT, "invalid timeout")
         places = {(p.app, p.node) for p in source.resources}
@@ -135,6 +145,14 @@ class PolledSource:
         self._pauses = set()
         self._closed = False
         self._state = "unknown", "not-read", clock()
+
+    def _acquired(self, values):
+        """Return the node's own time and identity for a sample, if configured."""
+        if not self._own:
+            return {}
+        when, identity = (values.get(field) for field in self._own)
+        return {"time": when if _number(when) else None,
+                "identity": identity if type(identity) is str and identity else None}
 
     async def _ask(self, app, nodes, max_age):
         raise NotImplementedError

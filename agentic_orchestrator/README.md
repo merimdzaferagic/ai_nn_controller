@@ -344,16 +344,25 @@ registry = SourceRegistry({"rest": rest_sources(["http://aic_server:8000"])})
             "environment_id": "lab", "trusted_time": true,
             "metrics": [{"key": "target_gain", "type": "number", "unit": "dB"}],
             "resources": [{"node": "3", "resource": "node:3", "app": "NetworkApp1"}]},
- "options": {"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"}}}
+ "options": {"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"},
+             "sampled_on_send": true}}
 ```
 
 `fields` maps each declared metric to the controller's name for it. `timeout` limits a
 whole read (default 5 seconds, at most 30). A resource's `app` limits the read to what
 that app declares.
 
-- **Time:** the controller knows when a node sent a message, not when it measured. With
-  `trusted_time` set, you accept the send time as `measured_at`. Otherwise every value is
-  reported as `untrusted-time`. The time of the poll is never used instead.
+- **Time:** the controller knows when a node sent a message, not when it measured. A node
+  may send a cached reading again in a fresh message. So values are reported as
+  `unqualified` unless you choose one of these:
+  - `"time"` and `"identity"` name two measurements in which the node itself reports when
+    it acquired the sample (Unix seconds) and a unique sample ID. The app must also
+    declare both. A repeated reading keeps its original time and ID.
+  - `"sampled_on_send": true` states that these nodes measure anew for every message, as
+    the example nodes do. Never set it for a node that repeats cached readings.
+
+  Either way the declaration must also set `trusted_time`, or every value is reported as
+  `untrusted-time`. The time of the poll is never used.
 - **Identity:** one sample gets the same `observation_id` on every poll, so a ledger
   accepts it once. The ID rests on what the sender claims.
 - **Absence:** old, future, unidentified, undeclared or malformed data becomes a
@@ -388,7 +397,7 @@ condition begins:
   position when the controller answers again.
 - `expired`: the node has gone quiet, or a sample arrived too late.
 
-A message that a node sends twice keeps its `observation_id`, so a ledger refuses the
+A sample that a node sends twice keeps its `observation_id`, so a ledger refuses the
 second. A message lost before it reached the controller cannot be detected. A `read` on
 the same source while the stream is polling can answer `busy`.
 
@@ -401,7 +410,7 @@ and app scopes. No source type for it exists, and a `tcp://` origin is refused.
 `observation.mcp_source` reads the same controller through its generated
 `{app}_get_measurements` tools. Use the REST source where you can. The MCP tool returns
 only the newest value still waiting for a running app, without a time or an ID, so the
-values are reported as `unqualified`. The service does not load this source either, and
+values are reported as `unqualified`, and `sampled_on_send` is not offered. The service does not load this source either, and
 the synthetic fixture's `observation.mcp` is separate and unchanged.
 
 ```python
@@ -429,6 +438,48 @@ measurements, name both fields in the options, and set `trusted_time` to accept 
 - **Server identity:** the reported server name proves nothing. Use HTTPS and a token
   where that matters.
 - **Transport:** this is the controller's own JSON-RPC POST dialect, not standard MCP.
+
+#### From samples to evidence for a goal
+
+`observation.collector.Collector` joins sources, the intake and a `MetricLedger` for one
+environment. The service does not load it.
+
+```python
+from agentic_orchestrator.observation.collector import Collector, Need
+
+async def review(sources, book, goal_id):
+    collector = Collector("synthetic", "lab", sources)
+    await collector.refresh()
+    return collector.evidence(book, goal_id, (Need("target_gain"),))
+```
+
+`refresh` reads every source once, four at a time. `follow` follows the sources that offer
+`subscribe`. Every report can be displayed through `shown`. A sample is evidence only while
+all of this holds:
+
+- its source supplies the measurement time, and the sample conforms to the declaration;
+- it is raw, still valid, and the newest of its series;
+- it was measured after the collector was created or last resynchronized;
+- its source has not since reported an absence, and nothing revoked it.
+
+`evidence` returns the IDs of such samples for an active, preferred goal, limited to the
+goal's own resource and `freshness_seconds`. If a need has none, `sufficient` is false and
+`missing` says why. References never grant permission to act. Check them again with
+`current` before use.
+
+- **Repeats and conflicts:** the same sample counts once and keeps its age. If different
+  samples claim one ID or one moment, none counts until a newer one arrives. If two
+  sources disagree, name one in `Need`.
+- **Failures:** a source that fails or times out loses its evidence, and the others
+  continue. `health` counts what became of each source's reports.
+- **Revocation:** `revoke` withdraws one source's evidence for a resource until `resync`.
+  More critical events than the intake holds withhold everything until then.
+- **Twins:** each environment needs its own collector. A twin's samples can be displayed
+  but are never evidence for a goal.
+- **Limits:** 256 samples (`records`), 32 waiting series (`pending`), four reads
+  (`reads`) and 10 seconds per read (`timeout`) by default. `Intake` and the version 1
+  `Ledger` keep their default of 32 and accept a `limit` up to 1024. Version 1 evidence
+  still expires after five seconds.
 
 ## Optional exact retrieval
 
@@ -1179,7 +1230,7 @@ anything.
 |---|---|---|
 | `runtime` | `Service`, its configuration and backend selection | yes |
 | `goal_lifecycle` | `goals`, `storage` | yes |
-| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport` | yes |
+| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
 | `reasoning` | `scheduler` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |

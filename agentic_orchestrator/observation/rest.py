@@ -25,21 +25,24 @@ def _optional(value, check):
 class RESTObservationSource(PolledSource):
     """Reads the latest declared measurements from one configured controller.
 
-    The controller's `sent_at` becomes `measured_at` only if the declaration sets
-    trusted_time, which accepts the node's send time as the time of the sample.
-    Values that lack a time or an identity, and all values of the older route, are
-    reported as absent.
+    The controller knows when a node sent a message, not when it measured. A value is
+    therefore unqualified unless the node reports its own acquisition time and identity
+    (see PolledSource), or the `sampled_on_send` option states that the nodes measure
+    anew for every message. Never set that for a node that repeats cached readings.
 
     subscribe() follows the export by sequence number. It polls over HTTP and never
     joins the message broker.
     """
 
-    OPTIONS = frozenset({"legacy", "interval"})
+    OPTIONS = frozenset({"legacy", "interval", "sampled_on_send"})
 
     def __init__(self, source, options, clock=time.time, *, token=None):
         super().__init__(source, options, clock, token=token)
         self._legacy = options.get("legacy", False)
         _require(type(self._legacy) is bool, "invalid legacy option")
+        self._sampled = options.get("sampled_on_send", False)
+        _require(type(self._sampled) is bool and not (self._sampled and self._own),
+                 "use sampled_on_send or the node's own time and identity")
         self._interval = options.get("interval", 1)
         _require(_number(self._interval) and MIN_INTERVAL <= self._interval <= MAX_INTERVAL,
                  "invalid interval")
@@ -71,8 +74,7 @@ class RESTObservationSource(PolledSource):
             found[node] = None if "all" in reads else {f for r in reads for f in r}
         return found
 
-    @staticmethod
-    def _row(row):
+    def _row(self, row):
         _require(set(row) == _ROW and type(row["node"]) is int and type(row["seq"]) is int
                  and row["seq"] > 0 and type(row["values"]) is dict
                  and type(row["stale"]) is bool, "invalid observation")
@@ -80,8 +82,10 @@ class RESTObservationSource(PolledSource):
         source = _optional(row["source"], lambda value: value == node)
         sent = _optional(row["sent_at"], _number)
         message = _optional(row["message_id"], lambda value: type(value) is str and value)
-        return node, {"values": row["values"], "time": sent, "stale": row["stale"],
-                      "identity": None if source is None else message}
+        result = {"values": row["values"], "stale": row["stale"], **self._acquired(row["values"])}
+        if self._sampled:
+            result |= {"time": sent, "identity": None if source is None else message}
+        return node, result
 
     def _export(self, app, doc):
         found = {node: (None, offered) for node, offered in self._nodes(app, doc).items()}

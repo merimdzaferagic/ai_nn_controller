@@ -79,7 +79,9 @@ class Stub:
 
 
 def build(origin, source=SOURCE, clock=lambda: NOW, tokens=None, **options):
-    options = {"origin": origin, "fields": FIELDS, "timeout": 1, **options}
+    options = {"origin": origin, "fields": FIELDS, "timeout": 1, "sampled_on_send": True, **options}
+    if options["sampled_on_send"] is None:
+        del options["sampled_on_send"]
     return rest_sources([origin], tokens or {})(source, options, clock)
 
 
@@ -95,6 +97,50 @@ def run(*replies, selection=Selection(), source=SOURCE, call="read", **kwargs):
 def reasons(records):
     assert all(type(r) is NoSample for r in records)
     return {(r.status, r.reason) for r in records}
+
+
+# When a sample was acquired
+
+OWN = {"sampled_on_send": None, "time": "measured", "identity": "sample"}
+
+
+def cached(seq, sent, **changes):
+    values = {"level": 4.5, "mode": "auto", "measured": 996.0, "sample": "s1", **changes}
+    return row(seq=seq, sent_at=sent, message_id=f"envelope-{seq}", values=values)
+
+
+def test_a_fresh_message_does_not_qualify_a_sample_without_acquisition_data():
+    records, health, _ = run(reply(answer(row(), row(4))), sampled_on_send=None)
+    assert reasons(records) == {("unknown", "unqualified")} and health.state == "ready"
+
+
+def test_a_cached_reading_keeps_its_time_and_identity_in_every_new_message():
+    first, _, _ = run(reply(answer(cached(1, 997.0))), selection=Selection((), (AMP,)), **OWN)
+    again, _, _ = run(reply(answer(cached(2, 999.9))), selection=Selection((), (AMP,)), **OWN)
+    newer, _, _ = run(reply(answer(cached(3, 999.9, measured=999.0, sample="s2"))),
+                      selection=Selection((), (AMP,)), **OWN)
+    assert [r.measured_at for r in first + again] == [996.0] * 4 and again[0].valid_until == 1001.0
+    assert [r.observation_id for r in first] == [r.observation_id for r in again]
+    assert newer[0].value == first[0].value and newer[0].measured_at == 999.0
+    assert newer[0].observation_id != first[0].observation_id
+    late, _, _ = run(reply(answer(cached(4, 1002.0))), selection=Selection((), (AMP,)), clock=lambda: 1002.0, **OWN)
+    assert reasons(late) == {("stale", "expired")}
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"measured": None}, "no-source-time"), ({"measured": "996"}, "no-source-time"),
+    ({"sample": None}, "no-identity"), ({"sample": 1}, "no-identity")])
+def test_missing_acquisition_data_is_not_replaced_by_the_message(change, reason):
+    records, _, _ = run(reply(answer(cached(1, 999.0, **change))), selection=Selection((), (AMP,)), **OWN)
+    assert reasons(records) == {("unknown", reason)}
+
+
+@pytest.mark.parametrize("change", [
+    {"sampled_on_send": 1}, {"time": "measured", "identity": "sample"}, {"sampled_on_send": None, "time": "measured"},
+    {"sampled_on_send": None, "time": "level", "identity": "sample"}])
+def test_contradictory_acquisition_options_are_refused(change):
+    with pytest.raises(ValueError):
+        build("http://127.0.0.1:1", **change)
 
 
 # Reading

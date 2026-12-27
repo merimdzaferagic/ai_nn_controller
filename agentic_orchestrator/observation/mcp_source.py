@@ -7,7 +7,6 @@ MCP client. Only the generated `{app}_get_measurements` tool is ever called.
 
 import time
 
-from .evidence import _number
 from .metrics import _require, load
 from .transport import MAX_BODY, PolledSource, factory
 
@@ -23,16 +22,9 @@ class MCPObservationSource(PolledSource):
     node itself reports both as measurements, named by the `time` and `identity` options.
     """
 
-    OPTIONS = frozenset({"time", "identity"})
-
     def __init__(self, source, options, clock=time.time, *, token=None):
         super().__init__(source, options, clock, token=token)
         _require(all(place.app for place in source.resources), "every resource needs an app")
-        own = [options[key] for key in ("time", "identity") if key in options]
-        _require(len(own) in (0, 2) and all(type(f) is str and 0 < len(f) <= 256 for f in own)
-                 and len({*own, *self._fields.values()}) == len(own) + len(self._fields),
-                 "name separate time and identity fields, or neither")
-        self._own = tuple(own)
 
     async def _call(self, number, method, params):
         reply = await self._transport.request(
@@ -87,12 +79,7 @@ class MCPObservationSource(PolledSource):
         _require(values is None or type(values) is dict, "invalid measurements")
         if values is None:
             return None, frozenset()
-        row = {"values": values}
-        if self._own:
-            when, identity = (values.get(field) for field in self._own)
-            row |= {"time": when if _number(when) else None, "stale": False,
-                    "identity": identity if type(identity) is str and identity else None}
-        return row, frozenset(values)
+        return {"values": values, "stale": False, **self._acquired(values)}, frozenset(values)
 
 
 def mcp_sources(origins, tokens=()):
