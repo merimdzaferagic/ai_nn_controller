@@ -61,7 +61,8 @@ image and never replace command arbitration or admission.
 The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
 uses a separate network-disabled worker.
 
-Four offline examples at the repository root stay outside the service image.
+Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
+Their earlier import paths at the repository root still work.
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
 is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
 defaults to off and can change only a toy score with separate fixture approval.
@@ -70,6 +71,12 @@ separates its acknowledgement from a measured outcome. The
 [lifecycle example](agentic_orchestrator/README.md#offline-cancellation-and-re-enable)
 covers cancellation, disable, re-enable and fallback advice. These examples do not
 enforce operational policy.
+
+Put orchestrator code in the
+[package for its responsibility](agentic_orchestrator/README.md#package-layout-and-earlier-import-paths).
+Files directly in `agentic_orchestrator/`, other than `main.py`, only keep earlier
+import paths working. Do not add code to them or duplicate classes there. Service
+packages must not import caller-only ones, and `assurance` must not import the planner.
 
 ## Shared advisory contracts
 
@@ -89,10 +96,13 @@ The extension rules above still apply.
 ```
 .
 ├── agentic_orchestrator/         ← Optional standalone process and local examples
-├── shadow_admission.py           ← Offline shadow review
-├── guarded_dummy.py              ← Offline one-shot dummy application
-├── dummy_reconciliation.py       ← Offline receipt and observation journal
-├── dummy_lifecycle.py            ← Offline cancellation, re-enable and fallback rules
+│   ├── runtime/ … twin_adapter/   ← Service packages, listed one by one in the Dockerfile
+│   ├── coordination/, catalogue/  ← Caller-only, outside the service image
+│   ├── assurance/                 ← Independent offline shadow review
+│   ├── dummy_exercise/            ← Offline dummy application, receipts and lifecycle
+│   └── *.py                       ← main.py, plus earlier import paths
+├── shadow_admission.py, guarded_dummy.py, dummy_reconciliation.py,
+│   dummy_lifecycle.py            ← Earlier import paths only
 ├── control_applications/          ← Your control apps go here
 │   └── control_application_v2_example/   ← Reference implementation; copy this
 │       ├── aic_app.py             ← App class definitions + AicController entrypoint
