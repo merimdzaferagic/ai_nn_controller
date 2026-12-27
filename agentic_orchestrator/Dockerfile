@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 COPY --chmod=0444 main.py /main.py
 COPY --chmod=0444 goal_lifecycle/__init__.py goal_lifecycle/goals.py goal_lifecycle/storage.py /agentic_orchestrator/goal_lifecycle/
-COPY --chmod=0444 observation/__init__.py observation/evidence.py observation/intake.py observation/inspection.py observation/mcp.py observation/metrics.py observation/metric_ledger.py observation/sources.py observation/rest.py /agentic_orchestrator/observation/
+COPY --chmod=0444 observation/__init__.py observation/evidence.py observation/intake.py observation/inspection.py observation/mcp.py observation/metrics.py observation/metric_ledger.py observation/sources.py observation/rest.py observation/mcp_source.py observation/transport.py /agentic_orchestrator/observation/
 COPY --chmod=0444 retrieval/__init__.py retrieval/memory.py /agentic_orchestrator/retrieval/
 COPY --chmod=0444 reasoning/__init__.py reasoning/scheduler.py /agentic_orchestrator/reasoning/
 COPY --chmod=0444 workflows/__init__.py workflows/skills.py workflows/dummy_skill.py /agentic_orchestrator/workflows/

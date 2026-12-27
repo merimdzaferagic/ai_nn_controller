@@ -364,6 +364,40 @@ that app declares.
 - **Limits:** one read at a time, one retry after a lost connection, 1 MiB per answer, no
   redirects, proxies or compression. A token is sent only over HTTPS or loopback.
 
+#### Reading through the controller's MCP tools
+
+`observation.mcp_source` reads the same controller through its generated
+`{app}_get_measurements` tools. Use the REST source where you can. The MCP tool returns
+only the newest value still waiting for a running app, without a time or an ID, so the
+values are reported as `unqualified`. The service does not load this source either, and
+the synthetic fixture's `observation.mcp` is separate and unchanged.
+
+```python
+from agentic_orchestrator.observation.mcp_source import mcp_sources
+from agentic_orchestrator.observation.sources import SourceRegistry
+
+registry = SourceRegistry({"mcp": mcp_sources(["http://aic_server:8000"])})
+```
+
+The declaration is the same as for REST, with `"type": "mcp"`. Every resource needs an
+`app`. If a node reports its own sample time (Unix seconds) and a unique sample ID as
+measurements, name both fields in the options, and set `trusted_time` to accept the time:
+
+```json
+{"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"},
+ "time": "measured_at", "identity": "sample_id"}
+```
+
+- **One tool:** the tool name comes from the declared app, and each call names one
+  declared node. No other tool and no convenience route is called.
+- **Changed tools:** the server's name, version and protocol and the tool's input schema
+  must be exactly what this controller generates. Otherwise no tool is called.
+- **Untrusted text:** descriptions are never read, shown or stored. Finding a tool grants
+  no permission.
+- **Server identity:** the reported server name proves nothing. Use HTTPS and a token
+  where that matters.
+- **Transport:** this is the controller's own JSON-RPC POST dialect, not standard MCP.
+
 ## Optional exact retrieval
 
 Goal storage and historical references have independent selectors. Set them
@@ -1113,7 +1147,7 @@ anything.
 |---|---|---|
 | `runtime` | `Service`, its configuration and backend selection | yes |
 | `goal_lifecycle` | `goals`, `storage` | yes |
-| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources` | yes |
+| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
 | `reasoning` | `scheduler` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |

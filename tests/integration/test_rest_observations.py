@@ -13,8 +13,9 @@ import pytest
 
 from agentic_orchestrator.observation.metric_ledger import MetricLedger
 from agentic_orchestrator.observation.metrics import Metric, MetricObservation, NoSample, Resource, Source
-from agentic_orchestrator.observation.rest import MAX_BODY, RESTObservationSource, rest_sources
+from agentic_orchestrator.observation.rest import RESTObservationSource, rest_sources
 from agentic_orchestrator.observation.sources import ObservationSource, Selection, SourceRegistry
+from agentic_orchestrator.observation.transport import MAX_BODY
 
 NOW = 1000.0
 LEVEL, MODE = Metric("rx.level", "number", "dB", 0, 40), Metric("mode", "state", "none", states=("auto", "manual"))
