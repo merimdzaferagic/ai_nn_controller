@@ -324,6 +324,46 @@ ledger.append(ledger.bind(source.source), sample)
 assert ledger.current(sample.observation_id).value == -17.5
 ```
 
+#### Reading from the controller's REST API
+
+`observation.rest` reads the controller's optional `GET /observations` export, which is
+on when the controller has `AIC_OBSERVATIONS_PER_NODE` set. The service does not load it.
+Reviewed code names the allowed controllers and any token providers. Configuration can
+only choose among them, and has no option for a path, method or header.
+
+```python
+from agentic_orchestrator.observation.rest import rest_sources
+from agentic_orchestrator.observation.sources import SourceRegistry
+
+registry = SourceRegistry({"rest": rest_sources(["http://aic_server:8000"])})
+```
+
+```json
+{"type": "rest",
+ "source": {"source_id": "controller", "producer": "dummy", "environment_type": "synthetic",
+            "environment_id": "lab", "trusted_time": true,
+            "metrics": [{"key": "target_gain", "type": "number", "unit": "dB"}],
+            "resources": [{"node": "3", "resource": "node:3", "app": "NetworkApp1"}]},
+ "options": {"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"}}}
+```
+
+`fields` maps each declared metric to the controller's name for it. `timeout` limits a
+whole read (default 5 seconds, at most 30). A resource's `app` limits the read to what
+that app declares.
+
+- **Time:** the controller knows when a node sent a message, not when it measured. With
+  `trusted_time` set, you accept the send time as `measured_at`. Otherwise every value is
+  reported as `untrusted-time`. The time of the poll is never used instead.
+- **Identity:** one sample gets the same `observation_id` on every poll, so a ledger
+  accepts it once. The ID rests on what the sender claims.
+- **Absence:** old, future, unidentified, undeclared or malformed data becomes a
+  `NoSample` with a reason. An answer outside the expected format is refused whole.
+- **Older controllers:** `"legacy": true` also reads `/apps/{app}/measurements` when the
+  export is missing. Its values have no time or ID, so they are only reported as
+  `unqualified`, never as observations.
+- **Limits:** one read at a time, one retry after a lost connection, 1 MiB per answer, no
+  redirects, proxies or compression. A token is sent only over HTTPS or loopback.
+
 ## Optional exact retrieval
 
 Goal storage and historical references have independent selectors. Set them
