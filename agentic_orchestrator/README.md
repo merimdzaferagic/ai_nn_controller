@@ -449,6 +449,111 @@ about network performance.
 Run `python -m pytest -q tests/contracts/test_orchestrator_memory_benchmark.py` in
 the repository test environment.
 
+## Offline matched evaluation
+
+`research_evaluation` asks when the shadow scheduler gives better advice than a
+short conventional rule, and when another reading or a slower decision is worth
+its delay. On this synthetic workload the scheduler shows no advantage.
+**Keep the conventional rule**, with the scheduler as an optional shadow example.
+The module sits outside the service image and starts nothing. It needs only the
+standard library. From the repository root, on Python 3.11 or later:
+
+```sh
+python -m agentic_orchestrator.research_evaluation              # about 40 seconds, prints JSON
+python -m agentic_orchestrator.research_evaluation --quick      # small run, not a result
+python -m agentic_orchestrator.research_evaluation --calibrate  # repeat the tuning
+```
+
+### What is compared
+
+Each episode has eight decisions about raising a toy setting. A hidden state says
+whether raising is right. One to three units of demand accrue over each decision's
+window and are served only while the setting is right, so a late raise serves less.
+The unit is synthetic. It is not traffic, throughput or energy.
+
+| Arm | What it does |
+|---|---|
+| `hold` | Never raises |
+| `threshold` | Raises above a threshold after one reading |
+| `threshold-raw` | The same, without checking age, source or format |
+| `poll` | Always asks for a second reading |
+| `band` | Asks for a second reading only near the threshold. The conventional reference |
+| `mock`, `deterministic` | The two scheduler modes as shipped |
+| `shadow` | The scheduler with the band rule as its planner |
+| `shadow-split` | The same, but the caller asks for a reading only when the rule is undecided |
+| `event` | `shadow-split`, woken by the scheduler's own gain-change trigger |
+
+- Every arrival, reading, delay, fault and interruption comes from a hash of its
+  own episode, event and name. No arm can shift another arm's events. The run stops
+  if traces, budgets or splits do not match, or if a policy reads the answers.
+- All arms share one rule, four extra readings and twelve calls per episode.
+  Refusals, abstentions and silence count as holding and stay in every denominator.
+- The rule was tuned for `band` on 100 calibration episodes per scenario. The
+  results below use 200 other episodes per scenario. The arms, measures and
+  decision rule were fixed before those episodes were generated.
+
+### Held-out results
+
+Share of demand served. The last column is the primary comparison, paired by
+episode, with a 98.75% bootstrap interval for four comparisons.
+
+| Scenario | `hold` | `threshold` | `poll` | `band` | `shadow` | `event` | `shadow` minus `band` |
+|---|---|---|---|---|---|---|---|
+| Clean | 0.637 | 0.784 | 0.788 | 0.797 | 0.804 | 0.688 | +0.007 (-0.005 to 0.019) |
+| Tight deadlines | 0.578 | 0.772 | 0.716 | 0.776 | 0.772 | 0.635 | -0.004 (-0.012 to 0.005) |
+| Noisy readings | 0.657 | 0.690 | 0.703 | 0.712 | 0.706 | 0.671 | -0.006 (-0.020 to 0.009) |
+| Faulty inputs | 0.623 | 0.755 | 0.749 | 0.768 | 0.765 | 0.688 | -0.004 (-0.013 to 0.005) |
+
+- **No scenario shows a difference between `shadow` and `band`.** The intervals are
+  too wide to call them equal within 0.01. `shadow` used two to three times as many
+  extra readings, because the reply `observe` cannot separate "hold" from "ask again".
+- `shadow-split` makes exactly the choices of `band`. The scheduler neither helps nor
+  harms the rule inside it. Each call took about 100 µs against 2 µs for the rule.
+- A selective second reading helped with noisy readings (+0.022, 0.010 to 0.035) and
+  faulty inputs (+0.014, 0.002 to 0.026). Always asking hurt under tight deadlines
+  (-0.056, -0.074 to -0.038).
+- Delay is expensive. One assumed tick per planner call cost `shadow-split` 0.011 to
+  0.065, and two ticks 0.018 to 0.126. Under tight deadlines even perfect advice two
+  ticks late does worse than `band` (-0.053, -0.083 to -0.024).
+- `event` stayed silent on 46% to 70% of decisions and served less than `band` everywhere.
+  `mock` always proposes a raise and served less than `hold`. `deterministic` never
+  proposes, so it equals `hold`.
+- Input checks brought no measurable gain in service here (+0.003, -0.010 to 0.016),
+  since old readings still carry information. Without them, 115 raises relied on
+  unusable readings and harmful raises rose from 119 to 179.
+
+Only the first point has a corrected interval. The rest are descriptive, at 95%.
+
+### Toy effects and faults
+
+A separate path sends each proposed raise through the existing
+[lifecycle](#offline-cancellation-and-re-enable), with a fresh fixture, one owner
+approval and an independent check. An effect counts only when a separate observer
+reads the toy score in time. An acknowledgement alone earns nothing. With faulty
+inputs, `band` proposed 445 raises: 288 verified (24 harmful), 101 refused, 27 lost,
+28 confirmed too late and 1 unresolved. Behind this owner `shadow` served about 0.01
+more than `band` in the clean and noisy scenarios. A later exploratory check got
+about as much or more from the plain rule with a lower threshold and half the
+readings, so this reflects proposing more often behind a strict check, not the scheduler.
+
+`research_faults` runs 48 fixed cases over the existing components: bad evidence, a
+mismatched twin, withdrawn goals and grants, duplicate or reordered input, lost and
+contradictory outcomes, spent budgets, competing goals, cancellation, restart and
+planner failure. All 48 gave the stated safe outcome. That is not a failure rate.
+
+### Limits
+
+- The rule, demand model, noise and delays are invented. Other settings could change
+  the ranking. No model, token, energy, network or physical result is included.
+- The [twin](#optional-isolated-amp1-twin) appears only in the fixed cases. Its
+  adapter holds the answers to its two examples, so using it in the scored
+  comparison would leak them. Two reviewers appear there too, since both see one reading.
+- Planner ticks are assumptions. Wall-clock times come from one process on a shared
+  cloud CPU with Python 3.12 and vary by machine. Scores do not.
+
+Run `python -m pytest -q tests/contracts/test_orchestrator_research_evaluation.py` in
+the repository test environment.
+
 ## Local planner cooperation
 
 Run this example from the repository root with Python 3.11. The fixture owner

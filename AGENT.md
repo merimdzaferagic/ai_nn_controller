@@ -53,6 +53,8 @@ including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-f
 compares one and two synthetic reviewers outside the service image.
 The [memory benchmark](agentic_orchestrator/README.md#offline-memory-benchmark)
 compares exact retrieval with compact vectors offline and recommends exact only.
+The [matched evaluation](agentic_orchestrator/README.md#offline-matched-evaluation)
+compares the shadow scheduler with a short conventional rule and recommends the rule.
 [Planning commitments](agentic_orchestrator/README.md#local-planning-commitments)
 flag claims that fit alone but not together. They are advice outside the service
 image and never replace command arbitration or admission.
