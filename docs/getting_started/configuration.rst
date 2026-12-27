@@ -208,6 +208,9 @@ The following environment variables are recognised at runtime:
    * - ``AIC_MAX_QUEUE_SIZE``
      - ``500``
      - Per-app per-topic measurement queue depth (controller side)
+   * - ``AIC_OBSERVATIONS_PER_NODE``
+     - ``0``
+     - Received measurements to keep per node for ``GET /observations``, up to 1000; ``0`` turns the export off
    * - ``AIC_ARBITRATION_STRATEGY``
      - ``last_write_wins``
      - Arbitrator strategy: ``last_write_wins`` or ``min_gap``

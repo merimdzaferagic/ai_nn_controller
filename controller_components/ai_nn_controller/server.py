@@ -19,13 +19,15 @@ The create_app() function is called by AicController when with_api=True.
 import threading
 from contextlib import asynccontextmanager
 import re
+from typing import Optional
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from .managers.AicManager import AicManager
 from .mcp.fastapi_integration import create_mcp_router
 from .mcp.tool_registry import MCPToolRegistry
 from .observability import GLOBAL_METRICS, bind_context, safe_exception, structured_log
+from .observations import observations_per_node
 from .config import vprint
 
 # Global controller reference (set by create_app)
@@ -179,6 +181,24 @@ def create_app(controller=None):
             })
 
         return {"apps": apps, "total": len(apps)}
+
+    if observations_per_node():
+        @app.get("/observations")
+        def read_observations(
+            app: Optional[str] = None,
+            node: Optional[int] = None,
+            after: Optional[int] = Query(None, ge=0),
+            limit: int = Query(50, ge=1, le=100),
+            max_age: float = Query(30, gt=0, le=86400),
+        ):
+            """Read kept measurements with their times and IDs. Reading removes nothing."""
+            store = getattr(_controller, "observations", None)
+            if store is None:
+                raise HTTPException(status_code=503, detail="The controller has not started")
+            try:
+                return store.read(app, node, after, limit, max_age)
+            except KeyError:
+                raise HTTPException(status_code=404, detail="No such app or node") from None
 
     return app
 

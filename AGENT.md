@@ -943,6 +943,7 @@ automatically for each `@aic_app`-decorated class:
 | GET | `/apps/{AppName}/commands` | List recent command receipts (`status`, `limit` filters) |
 | GET | `/apps/{AppName}/commands/{receipt_id}` | Get one command receipt (ACK / NACK / timeout state) |
 | GET | `/metrics` | Read process-local metrics; filter by name, app, or plugin |
+| GET | `/observations` | Measurements with times and IDs, without affecting apps; only when `AIC_OBSERVATIONS_PER_NODE` is set |
 
 ### MCP Tools (served on port 8000/mcp)
 
