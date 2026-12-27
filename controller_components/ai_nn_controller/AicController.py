@@ -269,7 +269,8 @@ class AicController:
                     break
             else:
                 raise RuntimeError("Controller is stopping")
-            self.command_receipts.create(receipt)
+            # Return this snapshot: the stored receipt can complete before we return.
+            snapshot = self.command_receipts.create(receipt)
             while True:
                 try:
                     self.command_pusher.send_string(message)
@@ -284,7 +285,7 @@ class AicController:
                 node_id=node_id,
                 delivery=receipt["delivery_mode"],
             )
-        return receipt
+        return snapshot
 
     def get_command_receipt(self, receipt_id):
         return self.command_receipts.get(receipt_id)
@@ -506,7 +507,14 @@ class AicController:
 
             if has_command(cmd_name_str):
                 payload = execute_command(cmd_name_str, node_id, value)
-                self.send_command(node_id, payload, correlation_id=str(uuid.uuid4()),
+                # Entries appended to the queue directly have no ID yet. Use each ID
+                # once, so an entry appended again is not dropped as a duplicate.
+                command_id = getattr(command, "command_id", None)
+                if command_id:
+                    command.command_id = None
+                else:
+                    command_id = str(uuid.uuid4())
+                self.send_command(node_id, payload, correlation_id=command_id,
                                   app_name=aic_app.u_name, command_name=cmd_name_str)
 
     def process_agent_requests(self, aic_app, measurements):

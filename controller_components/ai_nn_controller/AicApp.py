@@ -38,7 +38,13 @@ Note:
     and do not need to be defined in your application class.
 """
 
+import uuid
+
 from .managers.AicManager import AicManager
+
+
+class _QueuedCommand(tuple):
+    """A ``(name, payload)`` queue entry that also carries its command ID."""
 
 
 class AicApp:
@@ -115,8 +121,17 @@ class AicApp:
                         "value": {"amp_type": "preamp", "target_gain": 20.0}
                     }
                 ))
+
+        Returns:
+            str: ID of the queued command. Once dispatched, it is the command's
+                receipt ID and the ``command_id`` of its ``CommandResult``. It
+                confirms queueing only: a command the controller refuses or
+                skips before dispatch gets no receipt or result.
         """
-        cls.send_commands.append(command)
+        queued = _QueuedCommand(command)
+        queued.command_id = str(uuid.uuid4())
+        cls.send_commands.append(queued)
+        return queued.command_id
 
     @classmethod
     def process(cls, measurements):
