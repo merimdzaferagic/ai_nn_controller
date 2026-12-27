@@ -1,7 +1,6 @@
-"""Observe-only lifecycle for the standalone Agentic Orchestrator."""
+"""Entry point for the standalone Agentic Orchestrator. Off unless explicitly enabled."""
 
 import os
-import signal
 import sys
 
 
@@ -14,39 +13,13 @@ def main():
         print("AGENTIC_ORCHESTRATOR_ENABLED must be true or false", file=sys.stderr)
         return 2
 
-    inspect = os.getenv("AGENTIC_INSPECTION", "false")
-    synthetic = os.getenv("AGENTIC_SYNTHETIC_MCP", "false")
-    if (inspect not in ("true", "false") or synthetic not in ("true", "false")
-            or synthetic == "true" and inspect != "true"):
-        print("Invalid inspection configuration", file=sys.stderr)
-        return 2
-
-    from datetime import datetime, timezone
     from pathlib import Path
 
     # Isolated Python omits the script directory. Load only image code.
     sys.path.append(str(Path(__file__).resolve().parent.parent))
-    from agentic_orchestrator.memory import configure
+    from agentic_orchestrator.runtime.service import Service
 
-    try:
-        book, _memory = configure(os.environ, lambda: datetime.now(timezone.utc), {})
-    except (OSError, ValueError):
-        print("Goal or memory store unavailable or incompatible", file=sys.stderr)
-        return 1
-
-    if inspect == "true":
-        import asyncio
-        from agentic_orchestrator.inspection import serve
-
-        asyncio.run(serve(book, synthetic == "true"))
-        return 0
-
-    # Block shutdown signals before announcing readiness so none are lost.
-    shutdown = {signal.SIGINT, signal.SIGTERM}
-    signal.pthread_sigmask(signal.SIG_BLOCK, shutdown)
-    print("Agentic Orchestrator running (observe-only)", flush=True)
-    signal.sigwait(shutdown)
-    return 0
+    return Service(os.environ).run()
 
 
 if __name__ == "__main__":

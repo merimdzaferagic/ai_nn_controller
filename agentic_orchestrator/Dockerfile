@@ -1,9 +1,17 @@
 FROM python:3.11-slim
 
 COPY --chmod=0444 main.py /main.py
+COPY --chmod=0444 goal_lifecycle/__init__.py goal_lifecycle/goals.py goal_lifecycle/storage.py /agentic_orchestrator/goal_lifecycle/
+COPY --chmod=0444 observation/__init__.py observation/evidence.py observation/intake.py observation/inspection.py observation/mcp.py /agentic_orchestrator/observation/
+COPY --chmod=0444 retrieval/__init__.py retrieval/memory.py /agentic_orchestrator/retrieval/
+COPY --chmod=0444 reasoning/__init__.py reasoning/scheduler.py /agentic_orchestrator/reasoning/
+COPY --chmod=0444 workflows/__init__.py workflows/skills.py workflows/dummy_skill.py /agentic_orchestrator/workflows/
+COPY --chmod=0444 twin_adapter/__init__.py twin_adapter/twin.py /agentic_orchestrator/twin_adapter/
+COPY --chmod=0444 runtime/__init__.py runtime/composition.py runtime/service.py /agentic_orchestrator/runtime/
+# Earlier import paths for the modules above.
 COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py scheduler.py skills.py dummy_skill.py twin.py /agentic_orchestrator/
 # Keep the original in-image import path and initialize empty named volumes.
-RUN chmod 0555 /agentic_orchestrator \
+RUN chmod 0555 /agentic_orchestrator /agentic_orchestrator/*/ \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
     && mkdir /state && chown 10001:10001 /state && chmod 0700 /state
 USER 10001:10001

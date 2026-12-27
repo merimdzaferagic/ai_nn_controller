@@ -357,7 +357,7 @@ or deliberately start empty and retain the prior store for rollback.
 
 ### Adapter extension contract
 
-Register reviewed factories only in `memory.py`. No dynamic imports from
+Register reviewed factories only in `runtime/composition.py`. No dynamic imports from
 configuration. A `_SOURCES` factory accepts the input tuple and its own
 strictly named options, rejects conflicting inputs and returns a zero-argument
 reader of a bounded tuple of immutable Reference values. Validate format,
@@ -828,7 +828,7 @@ packages, one version per ID.
 
 Trusted code calls `configure("synthetic", ...)` with an absolute root, an
 allowlist, evaluators, handlers and a reviewer name.
-[dummy_packages.py](dummy_packages.py) shows a complete setup.
+[dummy_packages.py](catalogue/dummy_packages.py) shows a complete setup.
 
 1. Review the file, then pin the output of `sha256sum SKILL.md` in an `Allowed` entry.
 2. For Markdown only, register an `Evaluator` without cases. It stands for a manual review.
@@ -881,7 +881,7 @@ Run `python -m pytest -q tests/contracts/test_skill_catalogue.py`.
 
 ## Independent shadow admission
 
-The [review module](../shadow_admission.py) is outside the planner and its
+The [review module](assurance/shadow_admission.py) is outside the planner and its
 Docker image. Neither the controller nor the optional service loads it.
 It needs no plugin, registration, network, storage or additional service.
 
@@ -915,7 +915,7 @@ controller/app boundary across entry points. Legacy dispatch is unchanged.
 
 ## Guarded dummy application
 
-The [offline fixture](../guarded_dummy.py) supports one in-memory update.
+The [offline fixture](dummy_exercise/guarded_dummy.py) supports one in-memory update.
 It runs outside both stacks and neither stack can enable it.
 
 The default `off` and `observe` modes leave the score alone. With the same
@@ -940,7 +940,7 @@ real entry points would require a separate design.
 
 ## Offline receipt reconciliation
 
-The [receipt reader](../dummy_reconciliation.py) tracks a request to the
+The [receipt reader](dummy_exercise/dummy_reconciliation.py) tracks a request to the
 [guarded dummy application](#guarded-dummy-application). It treats the
 application receipt and an independent measurement as separate inputs.
 
@@ -973,7 +973,7 @@ not authenticate Python callers or implement a wire protocol.
 
 ## Offline cancellation and re-enable
 
-The [lifecycle owner](../dummy_lifecycle.py) composes the guarded dummy
+The [lifecycle owner](dummy_exercise/dummy_lifecycle.py) composes the guarded dummy
 application and the reconciliation episode, both unchanged. It holds the
 mode, synthetic clock, pending requests and journal for one local process.
 It is outside the service image and the stock stack. The service flag and
@@ -1008,3 +1008,47 @@ withdrawals. A new owner starts empty, cannot recognize earlier identities
 and must not reconstruct them. Escalate instead. There is no process
 recovery, authentication or exactly-once guarantee, and Python code with
 owner access can bypass these rules. This is not an operational stop control.
+
+## Package layout and earlier import paths
+
+Each package has one responsibility. The service image contains only the
+packages marked yes. Being in this directory does not load, enable or authorize
+anything.
+
+| Package | Contents | In the service image |
+|---|---|---|
+| `runtime` | `Service`, its configuration and backend selection | yes |
+| `goal_lifecycle` | `goals`, `storage` | yes |
+| `observation` | `evidence`, `intake`, `inspection`, `mcp` | yes |
+| `retrieval` | `memory` references and exact lookup | yes |
+| `reasoning` | `scheduler` | yes |
+| `workflows` | `skills`, `dummy_skill` | yes |
+| `twin_adapter` | `twin`, which checks worker replies | yes |
+| `coordination` | `commitments`, `cooperation` | no |
+| `catalogue` | `skill_catalogue`, `dummy_packages` | no |
+| `assurance` | `shadow_admission` | no |
+| `dummy_exercise` | `guarded_dummy`, `dummy_reconciliation`, `dummy_lifecycle` | no |
+
+The twin worker in `twin_fixture/` keeps its own image and configuration.
+Markdown files stay in `skill_packages/`. `assurance` imports nothing from the
+other packages. Only `dummy_exercise` imports it.
+
+Use the package paths in new code. Every earlier path still works, including
+`agentic_orchestrator.<module>`, the four modules at the repository root,
+`/goals.py` in the image and commands such as
+`python -m agentic_orchestrator.dummy_skill`. The examples above use the earlier
+paths. Both paths give the same classes, so records from either pass exact type checks.
+The root modules now need `agentic_orchestrator/` beside them, so copy both if you
+use them outside this repository.
+
+`agentic_orchestrator.memory` combines `retrieval.memory` with the setup in
+`runtime.composition`. Every other earlier path is the same module object as its
+new one. The Dockerfile lists each file, so add a new service module there.
+
+To upgrade, rebuild the image. Settings, defaults and the version 1 `goals.json`
+format are unchanged, so an existing volume needs no migration. To roll back,
+rebuild from the previous revision and keep the volume. Do not share pickled
+objects between revisions. A pickle records the module path, and an older
+revision cannot load the new ones.
+
+Run `python -m pytest -q tests/contracts/test_orchestrator_layout.py`.

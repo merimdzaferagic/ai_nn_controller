@@ -619,13 +619,16 @@ def test_advice_cannot_replace_admission_or_change_the_toy_score(fx):
 
 
 def test_module_is_local_and_not_wired_in():
-    path = ROOT / "agentic_orchestrator" / "commitments.py"
+    service = ROOT / "agentic_orchestrator"
+    path = service / "coordination" / "commitments.py"
     imports = {name.name if isinstance(node, ast.Import) else node.module
                for node in ast.walk(ast.parse(path.read_text()))
                if isinstance(node, (ast.Import, ast.ImportFrom)) for name in node.names}
-    assert imports == {"contextlib", "dataclasses", "datetime", "threading", "typing", "goals"}
-    for name in ("main.py", "Dockerfile", "compose.yaml", "scheduler.py", "mcp.py"):
-        assert "commitments" not in (path.parent / name).read_text()
+    assert imports == {"contextlib", "dataclasses", "datetime", "threading", "typing",
+                       "goal_lifecycle.goals"}
+    for name in ("main.py", "Dockerfile", "compose.yaml", "reasoning/scheduler.py",
+                 "observation/mcp.py", "runtime/service.py", "runtime/composition.py"):
+        assert "commitments" not in (service / name).read_text()
     code = ("import sys; import agentic_orchestrator.commitments; "
             "assert not {'socket', 'asyncio', 'ai_nn_controller', 'zmq'} & set(sys.modules)")
     subprocess.run([sys.executable, "-S", "-c", code], cwd=ROOT, check=True, timeout=30)
