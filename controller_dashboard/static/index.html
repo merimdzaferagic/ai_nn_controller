@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Controller dashboard</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header><div class="top">
+ <div><h1>Controller dashboard</h1>
+ <p class="conn"><span id="state" role="status">Connecting…</span> <span id="updated"></span></p></div>
+ <button id="refresh" type="button">Refresh now</button>
+</div></header>
+<main>
+<noscript><p class="notice bad">This page needs JavaScript.</p></noscript>
+<div id="notice" class="notice" role="status" hidden></div>
+<nav aria-label="Views"><button type="button" data-view="apps">Apps</button><button type="button" data-view="nodes">Nodes</button></nav>
+<div id="apps" class="split">
+ <section id="list" aria-label="Apps">
+  <div class="filters"><label>Find an app or node ID<input id="find" type="search" autocomplete="off"></label>
+  <label>State<select id="pick"><option value="">All</option></select></label></div>
+  <ul class="apps" id="rows"></ul><p id="none" class="dim" hidden></p></section>
+ <section id="detail" aria-label="App detail" tabindex="-1"><button id="back" type="button">Back to apps</button><div id="body"></div></section>
+</div>
+<section id="nodes" hidden aria-label="Nodes"><h2>Node IDs used by apps</h2>
+<p>The controller does not report whether a node is registered or online. This list comes from app configuration, and shows what each app has buffered or heard from the node.</p>
+<div id="nodeBody"></div></section>
+</main>
+</body>
+</html>

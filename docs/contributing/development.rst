@@ -69,6 +69,7 @@ Project Structure
    │   ├── srsran_node/        # srsRAN 5G RAN integration (InfluxDB bridge)
    │   └── twilight_nodes/     # Twilight optical network bridge nodes
    ├── fastapi_client/         # Python client for the AIC REST API
+   ├── controller_dashboard/   # Optional local read-only page
    └── controller_components/
        ├── ai_nn_controller/   # Core framework (editable install)
        │   ├── AicApp.py

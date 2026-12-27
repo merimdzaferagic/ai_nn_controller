@@ -78,6 +78,14 @@ Files directly in `agentic_orchestrator/`, other than `main.py`, only keep earli
 import paths working. Do not add code to them or duplicate classes there. Service
 packages must not import caller-only ones, and `assurance` must not import the planner.
 
+## Controller dashboard
+
+`controller_dashboard/` is an optional local page that reads the REST API. Keep it a
+separate program: standard library only, loopback only, `GET` requests only, and never
+imported by or added to the controller, apps, plugins, nodes or Compose files. Do not
+show nodes as online or offline, because the API does not report it. See its
+[README](controller_dashboard/README.md).
+
 ## Shared advisory contracts
 
 Extension developers can import passive records from
@@ -141,6 +149,7 @@ The extension rules above still apply.
 │
 ├── docker-compose.yml             ← Full-stack compose (all nodes + infra + example app)
 ├── docker-compose.srsran.yml      ← srsRAN-specific stack
+├── controller_dashboard/          ← Optional local read-only page over the REST API
 └── fastapi_client/                ← Python REST client + CLI for manual testing
 ```
 
