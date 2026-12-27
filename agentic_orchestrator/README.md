@@ -760,6 +760,125 @@ IDs and digests correlate trusted local fixtures and provide no sender
 authentication. Never import these results as observations, physical
 validation or authorization to act.
 
+## Markdown skill packages
+
+A skill package is a local directory with one `SKILL.md`. The file holds strict
+metadata and advice for a person to read. A package can also name a
+Python handler that trusted code has registered. Markdown never runs anything
+by itself. This catalogue is off by default and is separate from the closed
+[workflow registry](#offline-workflow-review), which is unchanged.
+
+Run the two **DUMMY** examples from the repository root with Python 3.11 or newer.
+No third-party packages, model or network are used. Without the option the
+command prints a disabled result.
+
+```sh
+python -S -m agentic_orchestrator.dummy_packages --fixture
+```
+
+| Example | Content |
+|---|---|
+| [dummy-gain-notes](skill_packages/dummy-gain-notes/SKILL.md) | Markdown only |
+| [dummy-gain-review](skill_packages/dummy-gain-review/SKILL.md) | Markdown and a registered handler |
+
+The same catalogue from Python, with a separate review:
+
+```python
+from agentic_orchestrator.dummy_packages import catalogue
+from agentic_orchestrator.dummy_skill import SAMPLE
+from agentic_orchestrator.skill_catalogue import Approval
+
+key = "dummy-gain-review", "1.0.0", "synthetic-fixture/node:3"
+assert catalogue() is None
+book = catalogue("synthetic")
+package = book.select(*key, now=100)
+assert book.run(*key, (SAMPLE,), now=100).guidance is None
+# A separate synthetic reviewer input, never derived from the package text.
+book.approve(Approval(package.identity, "reviewer", 100, 160), now=100)
+report = book.run(*key, (SAMPLE,), now=101)
+assert report.guidance == ((("review", True),),) and not report.authorized
+book.revoke(*key, now=102)
+assert book.guidance(*key, now=102) is None
+```
+
+### Write a package
+
+Place the file at `<root>/<id>/SKILL.md`. Start with `---`, one `key: value`
+per line, a closing `---`, then the text. This is not YAML. Quotes,
+lists, nesting, comments, blank lines and repeated or unknown keys are rejected.
+
+| Key | Value |
+|---|---|
+| `schema` | `ai-nnc-skill/1` |
+| `id`, `version` | Directory name in lowercase letters, digits and hyphens. Version as `1.0.0` |
+| `owner`, `provenance` | Names in the same form as `id`. The owner cannot be the reviewer |
+| `scope` | One exact `environment-id/resource`, such as `synthetic-fixture/node:3` |
+| `environment` | `synthetic` only |
+| `capabilities` | `advise`, or `advise, compute` with a handler |
+| `input`, `output` | Up to 8 fields separated by a comma and a space, as `name:integer:1..10` or `name:boolean` |
+| `max-samples` | 1 to 32 evidence records per run |
+| `evaluator` | Registered evaluator as `id@version` |
+| `handler` | Optional registered handler as `id@version` |
+
+A file is UTF-8 with LF line endings and at most 16 KiB. Metadata must end within the
+first 4 KiB, with values up to 256 characters. A catalogue lists at most 16
+packages, one version per ID.
+
+### Configure a catalogue
+
+Trusted code calls `configure("synthetic", ...)` with an absolute root, an
+allowlist, evaluators, handlers and a reviewer name.
+[dummy_packages.py](dummy_packages.py) shows a complete setup.
+
+1. Review the file, then pin the output of `sha256sum SKILL.md` in an `Allowed` entry.
+2. For Markdown only, register an `Evaluator` without cases. It stands for a manual review.
+3. For a handler, register the function with its ID, version and scope, and an
+   `Evaluator` with independently written reference cases. A handler takes a
+   single `gain` field, the one measurement that current evidence carries.
+
+`discover` validates every listed package and raises if any is invalid.
+`select` opens only the requested one. Unlisted directories are never opened.
+There is no fallback to another version, scope or handler. All rejected
+requests raise `ValueError`.
+
+### Trust and approval
+
+- Package text is untrusted advice. The catalogue does not interpret it, and
+  nothing written in it changes metadata, approval or policy. If you pass it to
+  a model, treat it as untrusted input there too.
+- The code never imports Python found in a package. Handlers are trusted
+  in-process code and are not sandboxed or timed out. Each runs twice per sample
+  and must agree. That catches some nondeterminism but does not prove its absence.
+- `run` accepts only current synthetic `Evidence` for the exact scope and
+  provenance. Use a [Ledger](#evidence-from-the-synthetic-read) to bind sources.
+  Outputs are withheld if any reference case fails.
+- Approval binds the content digest, version, scope, evaluator cases and
+  handler version. It must come after the package was first loaded in this
+  session and lasts at most one hour. Expiry, revocation, a failed read or
+  changed content removes it. Restoring the old file does not bring it back.
+- A function body is not part of the identity, so bump the handler version
+  whenever its code changes. Digests identify content. They do not authenticate
+  an author or reviewer, and the caller supplies the time and reviewer name.
+- Links are refused at the root, package directory and file. The operator must
+  trust the directories above the root. The two second read limit is checked
+  between reads and cannot interrupt a stalled filesystem.
+- Reports always have `authorized=False`. No result reaches a tool, broker,
+  model or device, and nothing here replaces independent admission.
+
+Use one caller and nondecreasing UTC seconds. Approvals live in memory. Call
+`disable()` to end a session. A new session starts with no approvals, and old
+approval records should be discarded.
+
+### Adopt or remove
+
+Nothing needs migrating. Existing `skills.py` callers and their approvals are
+unaffected, and the two registries do not share entries. The catalogue is for
+local callers on Linux or another POSIX system. It is not in the service image,
+and `AGENTIC_ORCHESTRATOR_ENABLED` does not start it. To remove it, stop
+calling it and discard the session. It leaves no state behind.
+
+Run `python -m pytest -q tests/contracts/test_skill_catalogue.py`.
+
 ## Independent shadow admission
 
 The [review module](../shadow_admission.py) is outside the planner and its
