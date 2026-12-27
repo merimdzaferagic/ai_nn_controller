@@ -231,3 +231,13 @@ def test_entrypoint_restart(tmp_path):
             finally:
                 proc.kill()
         assert path.read_bytes() == raw
+
+
+def test_ineligible_recent_rows_do_not_consume_the_limit(source):
+    build, row, query = source
+    records = (
+        replace(row, event="other", observed_at=99, goal="b"),
+        replace(row, event="withdrawn", observed_at=99, revoked=True),
+        row,
+    )
+    assert build(*records).retrieve(replace(query, budget=1)) == (row,)

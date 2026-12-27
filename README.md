@@ -43,7 +43,7 @@ scoped read-only inspection. Neither transport nor tool discovery grants authori
 See [synthetic evidence](agentic_orchestrator/README.md#evidence-from-the-synthetic-read)
 and the caller-driven local examples for
 [retrieval](agentic_orchestrator/README.md#optional-exact-retrieval),
-[shadow scheduling](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
+[scheduling advisory reasoning](agentic_orchestrator/README.md#synthetic-shadow-scheduler) and
 [offline workflows](agentic_orchestrator/README.md#offline-workflow-review),
 including the [dummy skill](agentic_orchestrator/README.md#dummy-skill-example-for-synthetic-amp1).
 [Local planner cooperation](agentic_orchestrator/README.md#local-planner-cooperation)

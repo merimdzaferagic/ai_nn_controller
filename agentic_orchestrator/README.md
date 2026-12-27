@@ -506,6 +506,10 @@ the repository test environment.
 
 ## Synthetic shadow scheduler
 
+This scheduler decides when the orchestrator should review a goal.
+It schedules local reasoning only. It has no role in MAC scheduling,
+radio resource allocation or device control.
+
 The in-process entry point is `scheduler.configure`. Trusted embedding code
 supplies a settings mapping, an existing goal book, optional exact memory,
 a synthetic ledger and a shared UTC clock. The lifecycle shell and inspection

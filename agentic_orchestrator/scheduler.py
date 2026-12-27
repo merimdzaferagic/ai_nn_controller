@@ -1,4 +1,8 @@
-"""Single-loop synthetic shadow scheduling. No dispatch or transport."""
+"""Schedule advisory reasoning steps for the orchestrator.
+
+Only local review requests are queued. This loop has no radio or MAC
+scheduling role and cannot allocate network resources or dispatch commands.
+"""
 
 import asyncio
 import time

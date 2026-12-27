@@ -420,3 +420,28 @@ async def test_latest_sample_wins_during_storm(lab):
     assert lab.adapter.await_args.args[0].measurement.gain == 29
     lab.now += 0.5
     assert (await s.step()).reason == "idle"
+
+
+@run_async
+@pytest.mark.parametrize("failure", [ValueError, OSError])
+async def test_reference_read_failure_stops_review(lab, failure):
+    scheduler = lab.make()
+    assert scheduler.offer("a", "first") == "queued"
+    lab.read.side_effect = failure("read failed")
+    decision = await scheduler.step()
+    assert decision.reason == "unavailable"
+    assert decision.intent is None
+    lab.adapter.assert_not_awaited()
+
+
+@run_async
+async def test_replaced_reference_invalidates_pending_review(lab):
+    async def review(request):
+        lab.read.return_value = (replace(lab.row, decision="updated"),)
+        return "observe"
+
+    scheduler = lab.make(adapter=review)
+    assert scheduler.offer("a", "first") == "queued"
+    decision = await scheduler.step()
+    assert decision.reason == "stale"
+    assert decision.intent is None
