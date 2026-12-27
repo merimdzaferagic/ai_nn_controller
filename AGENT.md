@@ -303,6 +303,8 @@ if __name__ == "__main__":
   `{node_id: [dict, ...]}` — a list of snapshots per node, most recent last.
 - Call `cls.add_command(("COMMAND_NAME", {"node_id": X, "value": {...}}))` to queue a
   command. The controller dispatches it to the node after `process()` returns.
+  The call returns the command's ID, which matches `result.command_id` in
+  `on_command_result`. A command refused before dispatch gets no result.
 - Multiple apps in one file is fine — the `control_application_v2_example` shows three.
 
 ### Step 5 — Optional decorators

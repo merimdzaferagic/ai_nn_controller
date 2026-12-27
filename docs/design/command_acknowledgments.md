@@ -56,6 +56,11 @@ state for fire-and-forget delivery).  Receipt IDs are correlation IDs.
 
 ## Application and agent API
 
+`add_command()` returns the ID that the command's receipt, wire correlation ID and
+`CommandResult.command_id` will use. Queue entries remain `(name, payload)` tuples, and
+entries appended to `send_commands` directly receive an ID at dispatch. A command that is
+refused before dispatch has no receipt.
+
 Results are asynchronous.  The generated control REST endpoint and MCP control tools
 return immediately with `status` (`pending` for a tracked command, `sent` otherwise)
 and the full `receipt`.  Callers obtain the final state with:

@@ -121,6 +121,9 @@ AicApp
 
       :param command: Tuple of (command_name, payload_dict)
       :type command: tuple
+      :returns: ID of the queued command. After dispatch it is the receipt ID and
+         the ``command_id`` of the command's result.
+      :rtype: str
 
       Example::
 

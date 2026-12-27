@@ -305,6 +305,23 @@ feedback:
            cls.obs.log.warning("command_unconfirmed", command_id=result.command_id,
                                status=result.status, reason=result.reason)
 
+``add_command()`` returns the command's ID, so an app can match each result to
+the command it queued:
+
+.. code-block:: python
+
+   command_id = cls.add_command(("SET_GAIN", {"node_id": 8, "value": {"target_gain": 15.0}}))
+   cls.waiting[command_id] = "lower the preamp gain"
+
+   # Later, in on_command_result:
+   purpose = cls.waiting.pop(result.command_id, None)
+
+The ID confirms queueing only. Its receipt exists once the controller dispatches
+the command. A command refused by validation, policy or arbitration, or with an
+unregistered name, gets no receipt or result, so remove IDs that stay unanswered.
+An app that requeues another app's command gets a new ID, and the original ID
+never resolves.
+
 The controller requests a result only if the target node also advertises
 ``command_acknowledgments = True``. Otherwise delivery remains fire-and-forget
 and the command's receipt is immediately ``sent``. An inherited base-class hook
