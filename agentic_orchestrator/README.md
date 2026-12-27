@@ -300,7 +300,7 @@ sources, and only expired records make room for new ones.
 unlabelled gain in dB, and refuse receipts and every other metric.
 
 `ObservationSource` is the interface for adapters: `discover`, `read`, `health` and
-`close`. A source that can push also offers `subscribe`. None of them can write.
+`close`. A source that can follow new samples also offers `subscribe`. None of them can write.
 `SourceRegistry` builds sources from JSON and accepts only type names registered in
 reviewed code. Without configuration it returns no sources.
 
@@ -363,6 +363,38 @@ that app declares.
   `unqualified`, never as observations.
 - **Limits:** one read at a time, one retry after a lost connection, 1 MiB per answer, no
   redirects, proxies or compression. A token is sent only over HTTPS or loopback.
+
+#### Following the export
+
+`read` returns the latest sample per series. `subscribe` on the same source returns
+every sample the controller still keeps, once and in order:
+
+```python
+async def follow(source, handle):
+    async for record in source.subscribe(Selection()):
+        handle(record)
+```
+
+It polls the export by sequence number, every `interval` seconds (default 1, from 0.1 to
+60). The next page is requested only when the caller asks for more, so a slow caller
+holds at most one page in memory. A record may also be a `NoSample`, reported when the
+condition begins:
+
+- `gap`: the controller discarded messages before they were read. Raise
+  `AIC_OBSERVATIONS_PER_NODE` or read faster.
+- `restart`: the controller restarted. Its history begins again, and samples from before
+  that may be missing.
+- `connection`, `timeout` and other `unavailable` reasons: following resumes at the same
+  position when the controller answers again.
+- `expired`: the node has gone quiet, or a sample arrived too late.
+
+A message that a node sends twice keeps its `observation_id`, so a ledger refuses the
+second. A message lost before it reached the controller cannot be detected. A `read` on
+the same source while the stream is polling can answer `busy`.
+
+**Subscribing to the message broker is not supported.** The broker carries commands and
+telemetry on the same channels, and its messages would bypass the controller's checks
+and app scopes. No source type for it exists, and a `tcp://` origin is refused.
 
 #### Reading through the controller's MCP tools
 

@@ -132,17 +132,18 @@ class PolledSource:
         self._fields = dict(fields)
         self._clock = clock
         self._active = None
+        self._pauses = set()
         self._closed = False
         self._state = "unknown", "not-read", clock()
 
     async def _ask(self, app, nodes, max_age):
         raise NotImplementedError
 
-    async def _all(self, wanted, max_age):
+    async def _all(self, wanted, max_age, ask):
         answers, end = {}, time.monotonic() + self._timeout
         for app, nodes in wanted.items():
             try:
-                answers[app] = await asyncio.wait_for(self._ask(app, nodes, max_age),
+                answers[app] = await asyncio.wait_for(ask(app, nodes, max_age),
                                                       max(0, end - time.monotonic()))
             except Refused as exc:
                 answers[app] = str(exc)
@@ -152,13 +153,13 @@ class PolledSource:
                 answers[app] = "invalid"
         return answers
 
-    async def _fetch(self, places, max_age):
+    async def _fetch(self, places, max_age, ask=None):
         _require(not self._closed, "source is closed")
         apps = sorted({p.app for p in places}, key=lambda app: app or "")
         if self._active:
             return dict.fromkeys(apps, "busy")
         wanted = {app: [p.node for p in places if p.app == app] for app in apps}
-        self._active = asyncio.ensure_future(self._all(wanted, max_age))
+        self._active = asyncio.ensure_future(self._all(wanted, max_age, ask or self._ask))
         try:
             answers = await self._active
         except asyncio.CancelledError:
@@ -173,9 +174,23 @@ class PolledSource:
                        self._clock())
         return answers
 
+    async def _pause(self, seconds):
+        """Wait, or return at once when the source closes."""
+        pause = asyncio.get_running_loop().create_future()
+        self._pauses.add(pause)
+        try:
+            await asyncio.wait_for(pause, seconds)
+        except TimeoutError:
+            pass
+        finally:
+            self._pauses.discard(pause)
+
+    def _absent(self, metric, place, status, reason, now):
+        return NoSample(status, self.source.source_id, metric.key, place, reason, now)
+
     def _record(self, metric, place, answer, now):
         def absent(status, reason):
-            return NoSample(status, self.source.source_id, metric.key, place, reason, now)
+            return self._absent(metric, place, status, reason, now)
 
         if type(answer) is str:
             return absent("unavailable", answer)
@@ -241,6 +256,9 @@ class PolledSource:
         self._closed = True
         if self._active:
             self._active.cancel()
+        for pause in self._pauses:
+            if not pause.done():
+                pause.set_result(None)
 
 
 def factory(kind, origins, tokens=()):

@@ -56,7 +56,7 @@ class ObservationSource(Protocol):
 
 @runtime_checkable
 class SubscribingSource(ObservationSource, Protocol):
-    """Optional extension for sources that can push."""
+    """Optional extension for sources that can follow new samples."""
 
     def subscribe(self, selection: Selection) -> AsyncIterator[MetricObservation | NoSample]: ...
 
