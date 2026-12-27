@@ -489,13 +489,13 @@ git clone https://github.com/merimdzaferagic/ai_nn_controller.git
 cd ai_nn_controller
 
 # Start all services
-docker-compose up -d
+docker compose up -d
 
 # View logs
-docker-compose logs -f aic_server
+docker compose logs -f aic_server
 
 # Stop all services
-docker-compose down
+docker compose down
 ```
 
 ### Services Started
@@ -534,12 +534,25 @@ ip_address = 0.0.0.0
 databus_ip_address = node_msg_broker
 
 # Port mappings
-recv_measurements = 5555    # Nodes PUSH measurements here
-pub_measurements = 5554     # Apps SUB to measurements here
-recv_commands = 5556        # Apps PUSH commands here
-pub_commands = 5557         # Nodes SUB to commands here
-register_sub = 5558         # Registration port (REQ/REP)
+# Nodes PUSH measurements here
+recv_measurements = 5555
+# Apps SUB to measurements here
+pub_measurements = 5554
+# Apps PUSH commands here
+recv_commands = 5556
+# Nodes SUB to commands here
+pub_commands = 5557
+# Nodes PUSH command results here
+recv_command_results = 5564
+# Apps SUB to command results here
+pub_command_results = 5565
+# Registration port (REQ/REP)
+register_sub = 5558
 ```
+
+Every setting is required. Keep comments on their own lines, because the parser
+ignores any line that contains `#`. To reuse an older `register.conf`, see
+[Updating existing network nodes](AGENT.md#updating-existing-network-nodes).
 
 ### AIC App Configuration (`aic_app.conf`)
 
@@ -1094,13 +1107,13 @@ See `docs/examples/srsran_integration.rst` for a complete multi-domain integrati
 
 1. Check app is in `running` state: `GET /apps/{name}/state`
 2. Verify `read_measurements` includes the node IDs you want to subscribe to
-3. Check broker logs: `docker-compose logs node_msg_broker`
+3. Check broker logs: `docker compose logs node_msg_broker`
 
 ### Commands Not Reaching Nodes
 
 1. Ensure the command is registered in `commands.py`
 2. Verify the node has `available_controls` set and is subscribed to commands
-3. Check broker command forwarding: `docker-compose logs node_msg_broker`
+3. Check broker command forwarding: `docker compose logs node_msg_broker`
 
 ### MCP Tools Not Generated
 

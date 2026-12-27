@@ -95,16 +95,24 @@ Development Workflow
 Running Tests
 -------------
 
+Run these commands from the repository root in the environment above, with
+Python 3.11 or newer. Pass the ``tests`` directory explicitly. A bare ``pytest``
+also collects ``fastapi_client/test_mcp.py``, which is not part of this suite.
+
 .. code-block:: bash
 
+   # Install the additional test dependencies
+   pip install -r tests/requirements.txt
+
    # Run all tests
-   pytest controller_components/
+   python -m pytest -q -ra tests
 
    # Run with coverage
-   pytest --cov=ai_nn_controller controller_components/
+   pip install pytest-cov
+   python -m pytest --cov=ai_nn_controller tests
 
    # Run specific test file
-   pytest controller_components/tests/test_registry.py
+   python -m pytest tests/contracts/test_register_requests.py
 
 Code Formatting
 ---------------

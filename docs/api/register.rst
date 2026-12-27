@@ -241,4 +241,6 @@ Configuration
    pub_measurements = 5554
    recv_commands = 5556
    pub_commands = 5557
+   recv_command_results = 5564
+   pub_command_results = 5565
    register_sub = 5558

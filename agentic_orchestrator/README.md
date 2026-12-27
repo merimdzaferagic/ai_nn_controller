@@ -124,6 +124,18 @@ detect deletion or rollback of the whole store. Protect the volume and its
 backups accordingly. History is unbounded and read in full on each operation,
 so this adapter is intended for small books.
 
+### Remove the service
+
+`down` removes the container and keeps the image and the goal volume. The
+controller stack uses neither. To remove the image as well, run
+
+```sh
+docker compose -p aic-orchestrator -f agentic_orchestrator/compose.yaml down --rmi local
+```
+
+Stored goals stay in the `aic-orchestrator_goals` volume. Delete it only when
+they are no longer needed, using `docker volume rm aic-orchestrator_goals`.
+
 ## Local inspection
 
 The default Compose project stays offline and passes neither inspection flag.

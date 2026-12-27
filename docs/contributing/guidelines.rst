@@ -82,7 +82,8 @@ Testing
 
   .. code-block:: bash
 
-     pytest controller_components/
+     pip install -r tests/requirements.txt
+     python -m pytest -q -ra tests
 
 - Test with Docker:
 
