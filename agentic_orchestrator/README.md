@@ -1699,6 +1699,8 @@ print(journal.export())
 ```
 
 For runs from the service, the correlation ID is the run ID. Both methods return a reason.
+If you set `runs` or `keep` for the service, pass the same values to `Journal` here. Every
+writer applies its own limits to the whole file.
 
 | State | Meaning |
 | --- | --- |
@@ -1729,6 +1731,11 @@ later, reviews continue, and the inspection counts the failures.
 
 To remove the journal, delete `journal` from the coordinator file. The file stays until you
 delete it. Its runs contain no goal text.
+
+## Complete shadow example
+
+[SHADOW.md](SHADOW.md) runs all optional parts together with DUMMY data, with a diagram, the
+exact commands and how to follow one review from goal to outcome.
 
 ## Package layout and earlier import paths
 

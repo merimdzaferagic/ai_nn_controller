@@ -1,0 +1,13 @@
+# Optional. The DUMMY shadow example. Use it with the twin, assurance and journal files.
+services:
+  agentic_orchestrator:
+    environment:
+      AGENTIC_INSPECTION: "true"
+      AGENTIC_GOAL_INTAKE: /config/operators.json
+      AGENTIC_COORDINATOR: /config/coordinator.json
+      AGENTIC_ORCHESTRATOR_STORE: /state
+    volumes:
+      - ${AGENTIC_SHADOW_CONFIG:?set it to the config directory from prepare.py}:/config:ro
+      - goals:/state
+volumes:
+  goals:
