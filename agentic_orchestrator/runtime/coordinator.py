@@ -45,6 +45,7 @@ class Limits:
     poll: float = 1         # between two reads of a source that is not followed
     timeout: float = 1      # for one reply
     consult: float = 0.5    # for all notes beside one review
+    assure: float = 0.5     # for the verdict on one decision record
     retry: float = 2        # before a failed review or a lost source is tried again
     retries: int = 3        # in a row, for one goal or one followed source
     results: int = 64       # kept for display
@@ -53,7 +54,7 @@ class Limits:
     def __post_init__(self):
         for name, least, most in (("pause", 0.05, 60), ("gap", 0.01, 60), ("poll", 0.1, 60),
                                   ("timeout", 0.01, 60), ("consult", 0.01, 60),
-                                  ("retry", 0.05, 3600)):
+                                  ("assure", 0.01, 60), ("retry", 0.05, 3600)):
             value = getattr(self, name)
             _require(_number(value) and least <= value <= most, f"invalid {name}")
         for name, least in (("retries", 0), ("results", 1), ("reviews", 1)):
@@ -65,7 +66,8 @@ class Coordinator:
     """One session. needs maps a resource of this environment to what its goals need."""
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
-                 limits=Limits(), clock=time.time, log=None, consultants=None):
+                 limits=Limits(), clock=time.time, log=None, consultants=None,
+                 assurance=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -74,6 +76,11 @@ class Coordinator:
         if type(adviser) is Reasoner:
             _require(adviser.longest < limits.timeout, "the reply timeout is too short")
         self._panel = Panel(consultants or {}, clock=clock, timeout=limits.consult)
+        self._desk = None
+        if assurance is not None:
+            from .decisions import DecisionDesk
+            self._desk = DecisionDesk(book, collector, assurance, clock=clock,
+                                      timeout=limits.assure)
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -116,6 +123,8 @@ class Coordinator:
             found["reasoning"] = self._adviser.status()
         if self._panel:
             found["consultants"] = self._panel.status()
+        if self._desk:
+            found["assurance"] = self._desk.status()
         return found
 
     # Sources
@@ -176,10 +185,11 @@ class Coordinator:
             step = self._planner.next()
             if step.review:
                 step, review, advice = await self._ask(step.review)
-                notes = ()
-                if self._panel and step.reason == "proposed":
-                    notes = await self._consult(review)
-                self._record(step, review, advice, notes)
+                notes, decision = (), None
+                if step.reason == "proposed":
+                    notes, decision = await asyncio.gather(
+                        self._consult(review), self._assure(step, review, advice))
+                self._record(step, review, advice, notes, decision)
                 if self._late:
                     return
             else:
@@ -216,10 +226,19 @@ class Coordinator:
 
     async def _consult(self, review):
         """Collect notes for a finished review. They count only while it still stands."""
+        if not self._panel:
+            return ()
         notes = await self._panel.ask(review)
         if self._stands(review):
             return notes
         return tuple(Note(n.name, n.kind, "stale") for n in notes)
+
+    async def _assure(self, step, review, advice):
+        """Have independent assurance judge the result. It sees no notes and no advice."""
+        if not self._desk:
+            return None
+        response = advice.response if advice else None
+        return await self._desk.record(review, step.intent, response.draft if response else None)
 
     def _stands(self, review):
         """Say whether the goal and every reading of this review are still current.
@@ -253,7 +272,7 @@ class Coordinator:
             self._said[step.goal] = step
             self._record(step)
 
-    def _record(self, step, review=None, advice=None, notes=()):
+    def _record(self, step, review=None, advice=None, notes=(), decision=None):
         if review:
             self._said.clear()
         self._counts[step.reason] += 1
@@ -268,6 +287,8 @@ class Coordinator:
         if notes:  # their contents too
             entry["notes"] = [asdict(n) for n in notes]
             line["notes"] = [{"name": n.name, "kind": n.kind, "reason": n.reason} for n in notes]
+        if decision:  # digests and references only
+            entry["decision"] = line["decision"] = decision
         self._results.append(entry)
         self._log(json.dumps(line, sort_keys=True))
 
@@ -287,16 +308,18 @@ def _needs(items):
 
 
 def configure(document, book, *, clock=time.time, log=None, sources=None, advisers=ADVISERS,
-              policies=None, providers=None, memory=None, consultants=None):
+              policies=None, providers=None, memory=None, consultants=None,
+              assurance=None):
     """Build a session from a decoded trusted configuration.
 
     Reviewed code may pass its own registries. By default the sources are the REST and MCP
     adapters, limited to the origins that this configuration names, and the fixture.
     consultants maps names to more of them, beside the twins that the configuration names.
+    assurance maps type names to more ways to reach an independent reviewer.
     """
     required = {"version", "environment", "sources", "needs"}
     _require(required <= set(document) <= required | {
-                 "follow", "policies", "adviser", "reasoning", "limits", "twins"}
+                 "follow", "policies", "adviser", "reasoning", "limits", "twins", "assurance"}
              and not {"adviser", "reasoning"} <= set(document)
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid coordinator configuration")
@@ -324,10 +347,14 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
             twins = simulations(document["twins"])
             _require(not extra.keys() & twins.keys(), "repeated consultant")
             extra |= twins
+        reviewer = None
+        if "assurance" in document:
+            from .decisions import assurance as connect
+            reviewer = connect(document["assurance"], assurance)
         chosen = (policies or Registry()).build({"version": 1, **document.get("policies", {})})
         return Coordinator(book, collector, adviser, _needs(document["needs"]),
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
-                           clock=clock, log=log, consultants=extra)
+                           clock=clock, log=log, consultants=extra, assurance=reviewer)
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid coordinator configuration") from exc

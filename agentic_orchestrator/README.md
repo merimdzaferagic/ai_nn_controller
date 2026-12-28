@@ -1607,6 +1607,65 @@ seconds can be converted. Anything else gives `unsuitable-evidence` or `refused`
 
 To remove either, delete `twins` or stop passing `consultants`. Nothing is stored.
 
+## Optional decision records
+
+The [review loop](#optional-review-loop) can write a decision record for each finished
+review and have it judged by a separate reviewer with its own rules. This is off by
+default. The verdict is `admit`, `deny` or `abstain`, and always has `"authorized": false`.
+`admit` means only that these rules found no objection. No verdict sends, starts or
+allows anything.
+
+The [reviewer](assurance/shadow_review.py) is its own process and usually its own container
+without a network. It shares no code with the service and has its own clock. The service
+cannot read its rules file:
+
+```json
+{"version": 1, "rules": [{
+  "policy": "operator-draft-1", "revision": "r1",
+  "environment_type": "synthetic", "environment_id": "lab", "resources": ["node:3"],
+  "decisions": ["review", "draft"], "expires_at": 4102444800,
+  "limits": [{"metric": "gain", "unit": "dB", "low": 0, "high": 50, "max_age": 5}]}]}
+```
+
+A rule applies to goals with the same policy version. The operator intake gives its goals
+`operator-draft-1`. Every metric in `limits` must have a current reading within its range.
+
+Save this as `rules.json` in a directory of its own that user 10001 can read. Add
+`"assurance": {"type": "socket", "options": {"path": "/run/assurance/assurance.sock"}}`
+to the coordinator file. Then start both with the compose file:
+
+```sh
+AGENTIC_ASSURANCE_RULES=/path/to/rules-directory docker compose \
+  -f agentic_orchestrator/compose.yaml \
+  -f agentic_orchestrator/compose.assurance.yaml up --build -d
+```
+
+Results and the log get a `decision` field with the verdict, a reason, the rule revision,
+the digest of the rules file, and the `candidate`. The candidate holds the decision, goal
+revision, scope, times and SHA-256 digests of the goal, each reading and any suggested
+wording. Its ID is the digest of all of these. It contains no goal text.
+
+- **Independence:** the service reads the goal and readings from its stores again, not from
+  the planner. The reviewer checks them against the candidate. It does not see a model's
+  answer, a skill's note or a twin's prediction.
+- **Once only:** a candidate is judged once and expires with its evidence. A restarted
+  reviewer forgets which candidates it has seen. Those that have not expired could then be
+  judged again.
+- **Changes meanwhile:** the service compares the facts again after the reply. A revoked
+  goal or replaced reading gives `deny` with `superseded`.
+- **Failures:** a missing, late or malformed reply gives `abstain`. The time limit is
+  `limits.assure` seconds (0.5). The reviewer does not start without valid rules.
+- **Limits:** the service supplies the facts, so a faulty or compromised service could
+  supply wrong ones. The socket is not authenticated beyond its directory permissions.
+  Both must change before any verdict could be allowed to have an effect.
+
+The rules cover one resource at a time. They do not resolve conflicts between apps or goals
+and do not replace the controller's checks. The earlier
+[shadow admission fixture](#independent-shadow-admission) is unchanged and separate.
+
+To remove this, delete `assurance` from the coordinator file and leave out the compose
+file. Nothing is stored.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
