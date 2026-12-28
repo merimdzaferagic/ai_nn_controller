@@ -82,10 +82,10 @@ class DecisionDesk:
             return entry | {"verdict": verdict, "reason": reason}
 
         try:
-            facts = self._facts(review)
-            if facts["goal"] is None:
+            candidate, facts = self.draft(review, decision, draft)
+            if candidate is None:
                 return end("deny", "superseded")
-            candidate = entry["candidate"] = self._draft(review, decision, draft, facts["goal"])
+            entry["candidate"] = candidate
         except Exception:  # noqa: BLE001 - fail closed when a store fails
             return end("abstain", "unavailable")
         if self._late:
@@ -116,6 +116,12 @@ class DecisionDesk:
         except Exception:  # noqa: BLE001 - fail closed when a store fails
             return end("abstain", "unavailable")
         return end(reply["verdict"], reply["reason"])
+
+    def draft(self, review, decision, draft=None):
+        """Return a new candidate and current facts. It is None if the goal was replaced."""
+        facts = self._facts(review)
+        goal = facts["goal"]
+        return goal and self._draft(review, decision, draft, goal), facts
 
     def _facts(self, review):
         """Read the goal and the cited samples again. goal is None if it was replaced."""

@@ -7,6 +7,7 @@ a revocation or read a source that the configuration does not name.
 
 import asyncio
 from collections import Counter, deque
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 import json
 import time
@@ -67,7 +68,7 @@ class Coordinator:
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
                  limits=Limits(), clock=time.time, log=None, consultants=None,
-                 assurance=None, journal=None):
+                 assurance=None, journal=None, actions=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -82,6 +83,12 @@ class Coordinator:
             self._desk = DecisionDesk(book, collector, assurance, clock=clock,
                                       timeout=limits.assure)
         self._journal = journal
+        self._actions = None
+        if actions is not None:
+            from .actions import ActionDesk
+            _require(self._desk is not None, "actions need assurance")
+            self._actions = ActionDesk(book, collector, self._desk, self._needs, clock=clock,
+                                       **actions)
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -94,10 +101,11 @@ class Coordinator:
         _require(self.state == "ready", "a session runs once")
         self.state = "running"
         try:
-            async with asyncio.TaskGroup() as group:
-                for source_id in self._collector.sources:
-                    group.create_task(self._watch(source_id))
-                await self._loop()
+            async with self._actions.listen() if self._actions else nullcontext():
+                async with asyncio.TaskGroup() as group:
+                    for source_id in self._collector.sources:
+                        group.create_task(self._watch(source_id))
+                    await self._loop()
         finally:
             self.state = "stopped"
             if self._late:
@@ -128,6 +136,8 @@ class Coordinator:
             found["assurance"] = self._desk.status()
         if self._journal:
             found["journal"] = self._journal.status()
+        if self._actions:
+            found["actions"] = self._actions.status()
         return found
 
     # Sources
@@ -294,6 +304,10 @@ class Coordinator:
             entry["decision"] = line["decision"] = decision
         if self._journal and step.reason == "proposed":
             entry["run"] = line["run"] = self._journal.review(review, step.intent, notes, decision)
+        if self._actions and step.reason == "proposed":
+            request = self._actions.offer(review, step.intent, decision)
+            if request:  # an operator needs all of it, the log only its ID
+                entry["action"], line["action"] = request, request["id"]
         self._results.append(entry)
         self._log(json.dumps(line, sort_keys=True))
 
@@ -324,7 +338,8 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
     """
     required = {"version", "environment", "sources", "needs"}
     _require(required <= set(document) <= required | {
-                 "follow", "policies", "adviser", "reasoning", "limits", "twins", "assurance", "journal"}
+                 "follow", "policies", "adviser", "reasoning", "limits", "twins", "assurance", "journal",
+                 "actions"}
              and not {"adviser", "reasoning"} <= set(document)
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid coordinator configuration")
@@ -365,6 +380,6 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
                            clock=clock, log=log, consultants=extra, assurance=reviewer,
-                           journal=kept)
+                           journal=kept, actions=document.get("actions"))
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid coordinator configuration") from exc

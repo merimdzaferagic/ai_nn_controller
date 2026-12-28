@@ -1737,6 +1737,24 @@ delete it. Its runs contain no goal text.
 [SHADOW.md](SHADOW.md) runs all optional parts together with DUMMY data, with a diagram, the
 exact commands and how to follow one review from goal to outcome.
 
+## Optional guarded actions
+
+[GUARDED.md](GUARDED.md) describes an optional guard in its own container. It runs one action that
+the service recommended and an operator approved, at most once, through a normal control app. The
+service itself still sends nothing. With `actions` in the coordinator file, an admitted review also
+gets an `action` in the inspection, and the log has its ID. This is data for the operator:
+
+```json
+"actions": {"path": "/run/actions/actions.sock", "lifetime": 300, "offers": {
+  "node:92": {"action": "set-level-92", "parameters": {"level": 5},
+              "expect": [{"metric": "level", "unit": "points", "low": 4.5, "high": 5.5}]}}}
+```
+
+`offers` names one fixed action for a resource. `actions` needs `assurance`. A goal revision has
+one open request at a time, for `lifetime` seconds. The guard uses `path` to ask whether a request
+still stands. The controller's API has no login, so read
+[Before you connect real equipment](GUARDED.md#before-you-connect-real-equipment) first.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the

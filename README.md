@@ -69,6 +69,8 @@ covers cancellation, disable, re-enable and fallback advice. These examples do n
 enforce operational policy.
 The [complete shadow example](agentic_orchestrator/SHADOW.md) runs all optional parts together with
 DUMMY data, from an operator's goal to a recorded outcome, and sends no command.
+An optional [guard](agentic_orchestrator/GUARDED.md) can run one action that an operator approved, at
+most once, through a normal control app.
 [Package layout](agentic_orchestrator/README.md#package-layout-and-earlier-import-paths)
 lists where each module lives and the earlier import paths.
 

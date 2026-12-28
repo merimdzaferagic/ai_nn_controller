@@ -8,12 +8,13 @@ COPY --chmod=0444 reasoning/__init__.py reasoning/scheduler.py reasoning/policie
 COPY --chmod=0444 reasoning/providers/__init__.py reasoning/providers/configuration.py reasoning/providers/chat_completions.py /agentic_orchestrator/reasoning/providers/
 COPY --chmod=0444 workflows/__init__.py workflows/skills.py workflows/dummy_skill.py /agentic_orchestrator/workflows/
 COPY --chmod=0444 twin_adapter/__init__.py twin_adapter/twin.py twin_adapter/simulation.py /agentic_orchestrator/twin_adapter/
-COPY --chmod=0444 runtime/__init__.py runtime/composition.py runtime/coordinator.py runtime/decisions.py runtime/feedback.py runtime/service.py /agentic_orchestrator/runtime/
+COPY --chmod=0444 runtime/__init__.py runtime/actions.py runtime/composition.py runtime/coordinator.py runtime/decisions.py runtime/feedback.py runtime/service.py /agentic_orchestrator/runtime/
 # Earlier import paths for the modules above.
 COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py scheduler.py skills.py dummy_skill.py twin.py /agentic_orchestrator/
 # Keep the original in-image import path and initialize empty named volumes.
 RUN chmod 0555 /agentic_orchestrator /agentic_orchestrator/*/ /agentic_orchestrator/*/*/ \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
-    && mkdir /state /journal && chown 10001:10001 /state /journal && chmod 0700 /state /journal
+    && mkdir /state /journal /run/actions && chown 10001:10001 /state /journal /run/actions \
+    && chmod 0700 /state /journal /run/actions
 USER 10001:10001
 ENTRYPOINT ["python", "-I", "-S", "/main.py"]
