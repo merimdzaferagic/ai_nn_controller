@@ -67,7 +67,7 @@ class Coordinator:
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
                  limits=Limits(), clock=time.time, log=None, consultants=None,
-                 assurance=None):
+                 assurance=None, journal=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -81,6 +81,7 @@ class Coordinator:
             from .decisions import DecisionDesk
             self._desk = DecisionDesk(book, collector, assurance, clock=clock,
                                       timeout=limits.assure)
+        self._journal = journal
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -125,6 +126,8 @@ class Coordinator:
             found["consultants"] = self._panel.status()
         if self._desk:
             found["assurance"] = self._desk.status()
+        if self._journal:
+            found["journal"] = self._journal.status()
         return found
 
     # Sources
@@ -289,6 +292,8 @@ class Coordinator:
             line["notes"] = [{"name": n.name, "kind": n.kind, "reason": n.reason} for n in notes]
         if decision:  # digests and references only
             entry["decision"] = line["decision"] = decision
+        if self._journal and step.reason == "proposed":
+            entry["run"] = line["run"] = self._journal.review(review, step.intent, notes, decision)
         self._results.append(entry)
         self._log(json.dumps(line, sort_keys=True))
 
@@ -319,7 +324,7 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
     """
     required = {"version", "environment", "sources", "needs"}
     _require(required <= set(document) <= required | {
-                 "follow", "policies", "adviser", "reasoning", "limits", "twins", "assurance"}
+                 "follow", "policies", "adviser", "reasoning", "limits", "twins", "assurance", "journal"}
              and not {"adviser", "reasoning"} <= set(document)
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid coordinator configuration")
@@ -351,10 +356,15 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
         if "assurance" in document:
             from .decisions import assurance as connect
             reviewer = connect(document["assurance"], assurance)
+        kept = None
+        if "journal" in document:
+            from .feedback import feedback
+            kept = feedback(document["journal"], clock)
         chosen = (policies or Registry()).build({"version": 1, **document.get("policies", {})})
         return Coordinator(book, collector, adviser, _needs(document["needs"]),
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
-                           clock=clock, log=log, consultants=extra, assurance=reviewer)
+                           clock=clock, log=log, consultants=extra, assurance=reviewer,
+                           journal=kept)
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid coordinator configuration") from exc

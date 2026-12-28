@@ -31,9 +31,10 @@ def _encode(data):
 class FileStore:
     """One local POSIX directory per book. All users must take the same lock."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, name="goals.json", namespace=NAMESPACE):
         self.directory = Path(directory)
-        self.path = self.directory / "goals.json"
+        self.path = self.directory / name
+        self._namespace = namespace
 
     @contextmanager
     def transaction(self):
@@ -45,12 +46,12 @@ class FileStore:
             os.close(fd)
 
     def read(self, query):
-        if query != NAMESPACE:
+        if query != self._namespace:
             raise ValueError("unknown namespace")
         entries = set(os.listdir(self.directory))
-        if not entries <= {"goals.json", ".pending"} or self.path.is_symlink():
+        if not entries <= {self.path.name, ".pending"} or self.path.is_symlink():
             raise ValueError("unexpected store contents")
-        if "goals.json" not in entries:
+        if self.path.name not in entries:
             return []
         if not self.path.is_file():
             raise ValueError("invalid store file")
@@ -64,7 +65,7 @@ class FileStore:
         return [doc["payload"]]
 
     def write(self, key, value, tags=None):
-        if key != NAMESPACE or tags:
+        if key != self._namespace or tags:
             raise ValueError("unknown namespace or tags")
         data = _encode(dict(namespace=key, version=VERSION, payload=value,
                             sha256=hashlib.sha256(_encode(value)).hexdigest()))

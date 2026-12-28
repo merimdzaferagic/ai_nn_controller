@@ -1666,6 +1666,70 @@ and do not replace the controller's checks. The earlier
 To remove this, delete `assurance` from the coordinator file and leave out the compose
 file. Nothing is stored.
 
+## Optional outcome journal
+
+The journal records each finished review of the [review loop](#optional-review-loop) as a
+run, and what independent readings showed afterwards. This is off by default. It never
+sends, repeats or authorizes anything, also not after a restart.
+
+Add `journal` to the coordinator file. `{}` keeps it in memory. All fields are optional:
+
+```json
+{"path": "/journal", "runs": 256, "keep": 604800, "window": 60,
+ "expect": {"node:3": [{"metric": "gain", "unit": "dB", "low": 5, "high": 9}]}}
+```
+
+- `path`: a directory only for this journal. `compose.journal.yaml` adds a volume for it.
+- `runs` and `keep`: the most runs (up to 1024) and seconds to keep. Older runs are deleted.
+- `expect`: the readings that would show the expected outcome, by resource.
+- `window`: how many seconds after the decision a reading still counts.
+
+The service only opens runs. It issues no requests, so it has no receipts, and it cannot
+know which later reading belongs to a run. Its runs therefore stay `unknown`. Trusted
+Python code can add what it knows, by naming the run and its correlation ID:
+
+```python
+from agentic_orchestrator.goal_lifecycle.storage import FileStore
+from agentic_orchestrator.retrieval.journal import NAMESPACE, Journal
+
+journal = Journal(FileStore("/journal", name="journal.json", namespace=NAMESPACE))
+journal.receive(run_id, receipt)                     # a Receipt
+journal.observe(run_id, reading, correlation)        # a MetricObservation
+print(journal.export())
+```
+
+For runs from the service, the correlation ID is the run ID. Both methods return a reason.
+
+| State | Meaning |
+| --- | --- |
+| `unknown` | No independent reading yet. A receipt alone, or an error reply, stays here. |
+| `partial` | Some readings are missing, or only some are in range. |
+| `satisfied` | Every expected reading was seen in range. |
+| `failed` | Every expected reading was seen, and none is in range. |
+
+A reading counts only if it is current when added, measured after the decision and any
+receipt, in scope, not derived from others, and from another source and producer than the
+receipt. The newest one counts. A receipt can come late or never, and no request is
+repeated because of it. `satisfied` says that the condition was seen. It does not say what
+caused it.
+
+**Lessons:** `journal.lessons()` counts verified outcomes for each exact version of a rule,
+skill or twin. A lesson is only a candidate. `journal.rule(lesson, reviewer, ruling)` stores
+a person's ruling (`keep`, `change` or `retire`) on exactly that lesson. Nothing reads it to
+change a policy, skill or twin. Make such a change in its own reviewed version.
+
+**References:** `Exact(space, references(journal, goals, space), clock)` offers conclusive
+outcomes to the [retrieval](#optional-exact-retrieval) interface. It returns only outcomes
+that are at most five seconds old, of goals that are still active in the same revision.
+
+**Deletion:** `journal.revoke(run_id)` keeps a run as history but stops its use.
+`journal.delete(run_id)` deletes it, and `journal.delete()` deletes everything. A damaged or
+unknown file is refused and not changed. The service then does not start. If writing fails
+later, reviews continue, and the inspection counts the failures.
+
+To remove the journal, delete `journal` from the coordinator file. The file stays until you
+delete it. Its runs contain no goal text.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
