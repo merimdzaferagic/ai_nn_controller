@@ -2,8 +2,9 @@
 
 The [optional service](../README.md#optional-agentic-orchestrator) starts by default
 with no assignments, listeners or background work. Its health check tests only
-PID 1. The image includes `goals.py` for direct use in Python. The lifecycle
-shell never accepts goals over the network, CLI or environment.
+PID 1. The image includes `goals.py` for direct use in Python. The service accepts
+goals only through the optional [operator intake](#optional-operator-intake), and never
+over the network.
 
 Run this example from the repository root with Python 3.11 and the standard library.
 
@@ -480,6 +481,79 @@ goal's own resource and `freshness_seconds`. If a need has none, `sufficient` is
   (`reads`) and 10 seconds per read (`timeout`) by default. `Intake` and the version 1
   `Ledger` keep their default of 32 and accept a `limit` up to 1024. Version 1 evidence
   still expires after five seconds.
+
+## Optional operator intake
+
+Operators can manage goals through a local socket inside the container. It is off by
+default and opens no port. Each operator needs a random token of at least 32 characters:
+
+```sh
+python -c 'import secrets; print(secrets.token_urlsafe(32))' > alice.token
+chmod 600 alice.token
+tr -d '\n' < alice.token | sha256sum
+```
+
+List the operators by name (at most 32 characters, no colon) and token hash, with the exact resources they may set goals for:
+
+```json
+{"version": 1, "operators": [
+  {"name": "alice", "token_sha256": "<the 64 characters from sha256sum>",
+   "scopes": [{"environment": "lab", "resource": "node:3"}]}]}
+```
+
+The file must be readable by user 10001 and not writable by its group or others. Mount it
+read-only and name it in `AGENTIC_GOAL_INTAKE`:
+
+```yaml
+services:
+  agentic_orchestrator:
+    environment:
+      AGENTIC_GOAL_INTAKE: /operators.json
+    volumes:
+      - ./operators.json:/operators.json:ro
+```
+
+The client reads the token from the first line of standard input and the request from the
+rest:
+
+```sh
+cat alice.token - <<'JSON' | docker exec -i <container> python -I -S \
+  /agentic_orchestrator/goal_lifecycle/goal_client.py
+{"action": "draft", "goal": "goal-1", "request_id": "r1", "environment": "lab",
+ "resource": "node:3", "text": "Keep the gain steady", "constraints": ["Hold"],
+ "priority": 10, "budget": 3, "freshness_seconds": 60,
+ "expires_at": "2030-01-01T00:00:00+00:00"}
+JSON
+```
+
+| Action | Fields besides `action`, `goal` and `request_id` |
+|---|---|
+| `draft` | `environment`, `resource`, `text`, `constraints`, `priority`, `budget`, `freshness_seconds`, `expires_at` |
+| `propose` | the same, with your own `policy_version`, `correlation_id` and `lineage_id` |
+| `revise` | `revision` and everything in `draft` except `environment` and `resource` |
+| `activate`, `cancel`, `revoke` | `revision` |
+| `show` | none, and no `request_id` |
+| `list` | only `action` |
+
+- **Identity:** the operator comes only from the token. A request with an owner, source or
+  any other extra field is refused. Operators see and change only their own goals.
+- **Drafts:** text is stored as the objective and never interpreted. A missing field is
+  refused, not guessed. Every goal starts as a draft and needs a separate `activate`.
+  A goal grants no permission to act.
+- **Repeats:** the same `request_id` with the same content returns the goal as it is now.
+  With other content or another action it is refused.
+- **Restart:** with file storage, withdrawn and expired goals stay so. The service does not
+  start if a stored live goal has no operator with that scope. Cancel an operator's goals
+  before removing the entry. Changes to the file apply after a restart.
+- **Limits:** 16 KiB per request, five seconds to send it, four connections, and 32 live
+  goals per operator. A wrong token is answered after one second. The book keeps every
+  accepted change and takes 1000 from all operators together. After that it only accepts
+  `cancel` and `revoke`. Withdraw the goals and start with an empty storage directory.
+- **Log:** each request writes one line with operator, action, goal, revision and result.
+  Tokens and goal text are never logged.
+
+Anyone who may run `docker exec` controls the container. Tokens tell operators apart but
+do not protect against the host's administrator.
 
 ## Optional exact retrieval
 
@@ -1229,7 +1303,7 @@ anything.
 | Package | Contents | In the service image |
 |---|---|---|
 | `runtime` | `Service`, its configuration and backend selection | yes |
-| `goal_lifecycle` | `goals`, `storage` | yes |
+| `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
 | `reasoning` | `scheduler` | yes |
