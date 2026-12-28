@@ -74,6 +74,10 @@ class Exact:
         self._last = 0
         self._records()  # Reject incompatible sources before readiness.
 
+    @property
+    def space(self):
+        return self._space
+
     def _records(self):
         rows = self._read()
         if type(rows) is not tuple or len(rows) > LIMIT:

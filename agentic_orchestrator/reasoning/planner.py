@@ -15,7 +15,7 @@ from ..observation.evidence import LIMIT, _bounded, _number
 from ..observation.metrics import MetricObservation, _require, _tuple
 from .policies import Assessment, Candidate, Policies, Registry, Watch
 
-INTENTS = "review", "observe"
+INTENTS = "review", "observe", "draft"  # a draft is only a suggestion to an operator
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +223,7 @@ class ReviewPlanner:
         slot = self._slots[review.goal]
         if slot.cancelled:
             return step("cancelled")
-        if type(reply) is not str or reply not in INTENTS:
+        if type(reply) is not str or reply not in (*INTENTS, "abstain"):
             return step("malformed")
         view, found = self._look(review.goal, slot, self._now())
         if view is None or view.revision != review.revision or slot.revision != review.revision:
@@ -233,4 +233,6 @@ class ReviewPlanner:
         if found.readings != review.readings and slot.watch.changed(
                 review.readings, found.readings) is not False:
             return step("superseded")
+        if reply == "abstain":
+            return step("abstained")
         return step("proposed", intent=reply)

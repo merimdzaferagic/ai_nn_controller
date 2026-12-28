@@ -18,6 +18,7 @@ from ..observation.metrics import _require
 from ..observation.sources import SourceRegistry
 from ..reasoning.planner import ReviewPlanner, Step
 from ..reasoning.policies import Registry
+from ..reasoning.reasoner import Advice, ProviderRegistry, Reasoner, describe
 
 VERSION = 1
 CLOSING = 5
@@ -67,6 +68,8 @@ class Coordinator:
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
         self._follow = frozenset(follow)
         _require(self._follow <= set(collector.followed), "a source that cannot be followed")
+        if type(adviser) is Reasoner:
+            _require(adviser.longest < limits.timeout, "the reply timeout is too short")
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -87,6 +90,8 @@ class Coordinator:
             self.state = "stopped"
             if self._late:
                 self._late.cancel()
+            if type(self._adviser) is Reasoner:
+                self._adviser.close()
             try:
                 await asyncio.wait_for(self._collector.close(), CLOSING)
             except TimeoutError:
@@ -99,10 +104,13 @@ class Coordinator:
             health = self._collector.health(source_id)
             sources[source_id] = {"state": health.state, "reason": health.reason,
                                   "given_up": source_id in self._ended}
-        return {"state": self.state, "degraded": self._collector.intake.degraded,
+        found = {"state": self.state, "degraded": self._collector.intake.degraded,
                 "adviser_busy": self._late is not None, "sources": sources,
                 "reviews_left": self._planner.remaining,
                 "counts": dict(sorted(self._counts.items())), "results": list(self._results)}
+        if type(self._adviser) is Reasoner:
+            found["reasoning"] = self._adviser.status()
+        return found
 
     # Sources
 
@@ -161,7 +169,7 @@ class Coordinator:
         for _ in range(LIMIT):
             step = self._planner.next()
             if step.review:
-                self._record(await self._ask(step.review), step.review)
+                self._record(*await self._ask(step.review))
                 if self._late:
                     return
             else:
@@ -173,6 +181,7 @@ class Coordinator:
         async def reply():
             return await self._adviser(review)
 
+        advice = None
         task = asyncio.create_task(reply())
         try:
             done, _ = await asyncio.wait({task}, timeout=self._limits.timeout)
@@ -183,14 +192,21 @@ class Coordinator:
             step = self._planner.fail(review, "timeout")
         elif task.cancelled() or task.exception():
             step = self._planner.fail(review, "failed")
+        elif type(task.result()) is Advice:
+            advice = task.result()
+            if advice.response:
+                step = self._planner.settle(review, advice.response.decision)
+            else:
+                step = self._planner.fail(
+                    review, "timeout" if advice.reason == "timeout" else "failed")
         else:
             step = self._planner.settle(review, task.result())
         self._again(review.goal, step)
-        return step
+        return step, review, advice
 
     def _again(self, key, step):
         """Ask for another look after a failed review, a bounded number of times."""
-        if step.reason == "proposed":
+        if step.reason in ("proposed", "abstained"):
             self._tries.pop(key, None)
         elif step.reason in ("timeout", "failed", "malformed", "superseded") or step.missing:
             self._tries[key] += 1
@@ -208,7 +224,7 @@ class Coordinator:
             self._said[step.goal] = step
             self._record(step)
 
-    def _record(self, step, review=None):
+    def _record(self, step, review=None, advice=None):
         if review:
             self._said.clear()
         self._counts[step.reason] += 1
@@ -217,8 +233,11 @@ class Coordinator:
                  "missing": [list(item) for item in step.missing],
                  "revision": review.revision if review else None,
                  "evidence": [r.observation_id for r in review.readings] if review else []}
+        line = dict(entry, audit="review")
+        if advice:  # the provider's own words stay out of the log
+            entry["advice"], line["advice"] = describe(advice, private=True), describe(advice)
         self._results.append(entry)
-        self._log(json.dumps(dict(entry, audit="review"), sort_keys=True))
+        self._log(json.dumps(line, sort_keys=True))
 
 
 def _needs(items):
@@ -236,14 +255,16 @@ def _needs(items):
 
 
 def configure(document, book, *, clock=time.time, log=None, sources=None, advisers=ADVISERS,
-              policies=None):
+              policies=None, providers=None, memory=None):
     """Build a session from a decoded trusted configuration.
 
     Reviewed code may pass its own registries. By default the sources are the REST and MCP
     adapters, limited to the origins that this configuration names, and the fixture.
     """
     required = {"version", "environment", "sources", "needs"}
-    _require(required <= set(document) <= required | {"follow", "policies", "adviser", "limits"}
+    _require(required <= set(document) <= required | {
+                 "follow", "policies", "adviser", "reasoning", "limits"}
+             and not {"adviser", "reasoning"} <= set(document)
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid coordinator configuration")
     try:
@@ -257,10 +278,15 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
         environment = document["environment"]
         _require(set(environment) == {"type", "id"}, "invalid environment")
         collector = Collector(environment["type"], environment["id"], built, clock)
-        name = document.get("adviser", "deterministic")
-        _require(name in advisers, "unknown adviser")
+        if "reasoning" in document:
+            adviser = (providers or ProviderRegistry()).build(document["reasoning"], book,
+                                                              clock=clock, memory=memory)
+        else:
+            name = document.get("adviser", "deterministic")
+            _require(name in advisers, "unknown adviser")
+            adviser = advisers[name]
         chosen = (policies or Registry()).build({"version": 1, **document.get("policies", {})})
-        return Coordinator(book, collector, advisers[name], _needs(document["needs"]),
+        return Coordinator(book, collector, adviser, _needs(document["needs"]),
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
                            clock=clock, log=log)

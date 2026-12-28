@@ -57,12 +57,12 @@ class Service:
             print("AGENTIC_COORDINATOR needs AGENTIC_GOAL_INTAKE", file=sys.stderr)
             return 2
         try:
-            book, _memory = configure(self._env, self._clock, assigned)
+            book, memory = configure(self._env, self._clock, assigned)
         except (OSError, ValueError):
             print("Goal or memory store unavailable or incompatible", file=sys.stderr)
             return 1
         if found:
-            return self._accept(book, found, config)
+            return self._accept(book, found, config, memory)
         if config.inspect:
             self._inspect(book, config.synthetic)
         else:
@@ -73,7 +73,7 @@ class Service:
     def _clock():
         return datetime.now(timezone.utc)
 
-    def _accept(self, book, found, config):
+    def _accept(self, book, found, config, memory):
         import asyncio
         from ..goal_lifecycle.operator_intake import OperatorIntake
 
@@ -94,7 +94,7 @@ class Service:
             await stopped.wait()
 
         async def run():
-            reviews = self._coordinator(config.coordinator, book, log)
+            reviews = self._coordinator(config.coordinator, book, log, memory)
             async with intake.listen(), asyncio.TaskGroup() as group:
                 worker = group.create_task(reviews.run()) if reviews else None
                 if config.inspect:
@@ -113,14 +113,14 @@ class Service:
         return 0
 
     @staticmethod
-    def _coordinator(path, book, log):
+    def _coordinator(path, book, log, memory):
         """Build the optional review loop, or return None when it is not configured."""
         if path is None:
             return None
         from ..observation.metrics import load_file
         from .coordinator import configure as coordinate
         try:
-            return coordinate(load_file(path, MAX_FILE), book, log=log)
+            return coordinate(load_file(path, MAX_FILE), book, log=log, memory=memory)
         except (OSError, TypeError, ValueError) as exc:
             raise _Invalid from exc
 

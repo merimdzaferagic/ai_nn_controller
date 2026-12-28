@@ -1411,6 +1411,60 @@ no port there and sends the controller only reads.
 - **Not available here:** controllers that need a token. Pass your own source registry to
   `runtime.coordinator.configure` for those.
 
+## Structured reasoning
+
+By default a reasoning step is a function that answers `review` or `observe`. A step can
+instead exchange structured messages, defined in `reasoning/contract.py` and the same for
+every provider. The two providers here, `deterministic` and `mock`, are local rules. No
+language model is included.
+
+To use it in the [review loop](#optional-review-loop), replace `adviser` with `reasoning`:
+
+```json
+{"provider": {"name": "deterministic"},
+ "fallback": {"name": "mock"},
+ "timeout": 0.4,
+ "allowance": {"input_tokens": 4096, "output_tokens": 1024, "cost_micros": 10000, "effort": "low"},
+ "budget": {"symbolic": 1024, "input_tokens": 0, "output_tokens": 0, "cost_micros": 0},
+ "history": false}
+```
+
+Only `provider` is required, and the other values above except `fallback` are the defaults.
+`timeout` counts for each provider. Together they must be shorter than the loop's own
+`timeout`.
+
+- **Request:** the goal's ID, revision, resource, text and constraints, the current readings
+  with their IDs, what is missing, a deadline and the allowance. It names no owner or
+  operator.
+- **Response:** a decision with the IDs of the readings it relies on, a rationale and an
+  uncertainty from 0 to 1. It may ask for observations of metrics that the goal needs. The
+  decisions are `review`, `observe`, `draft` and `abstain`. A draft is wording for a possible
+  goal on the same resource. Nothing stores it. An operator must enter it.
+- **Checks:** a response with an unknown, missing or repeated field is refused, as is one that
+  cites a reading the request did not contain. The goal, its revision, the evidence and the
+  history are checked before the question and after the answer. Neither message has a field
+  for a command, tool or permission.
+- **Fallback:** it is asked when the first provider fails, is late, exceeds a limit or
+  answers wrongly. It is not asked when the goal or its evidence has changed, or after
+  `abstain`.
+- **Spending:** local rules cost symbolic units: one for each reading and reference, and one
+  for the reply. A provider with `measured = True` must report tokens and cost in millionths
+  of its currency. Its whole allowance is charged first and then replaced by what it reports.
+  Without a report the whole charge stays. The two budgets are never mixed, and the real one
+  is zero by default, so no such provider is called.
+- **History:** `true` adds references from the [exact retrieval](#optional-exact-retrieval)
+  for this goal. They count as history, never as evidence. They live at most five seconds,
+  and a change during the question voids the answer.
+- **Display:** results have an `advice` field with the outcome for each provider. The
+  rationale and draft appear only in the local inspection, not in the log. They are the
+  provider's words, not facts.
+
+Reviewed code adds a provider by subclassing `Provider` and registering a factory with
+`ProviderRegistry.register`. Pass the registry to `runtime.coordinator.configure`. A
+configuration can only choose among registered names. To use a session with the earlier
+[scheduler](#synthetic-shadow-scheduler), pass `Reasoner.adapter` as its adapter. It gives
+no advice for `draft` and `abstain`, which that interface cannot express.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
