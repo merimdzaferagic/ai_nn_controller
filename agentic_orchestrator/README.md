@@ -1294,6 +1294,67 @@ and must not reconstruct them. Escalate instead. There is no process
 recovery, authentication or exactly-once guarantee, and Python code with
 owner access can bypass these rules. This is not an operational stop control.
 
+## Choosing the next review
+
+`reasoning.planner.ReviewPlanner` decides which goal to review next, from the qualified
+evidence of a [collector](#from-samples-to-evidence-for-a-goal). It works with any
+declared metric. The synthetic scheduler above stays as it is. The service does not
+load the planner.
+
+```python
+from datetime import datetime, timedelta, timezone
+from agentic_orchestrator.goal_lifecycle.goals import GoalBook, Proposal
+from agentic_orchestrator.observation.collector import Collector, Need
+from agentic_orchestrator.reasoning.planner import ReviewPlanner
+from agentic_orchestrator.reasoning.policies import Registry
+
+now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+book = GoalBook(lambda: now, {"alice": ("operator", {("lab", "x")})})
+book.create("alice", Proposal(
+    "g", "alice", "operator", "lab", "x", "Review gain", (), 10, 3, 5,
+    now, now + timedelta(minutes=1), "v1", "c", "l", "active"), "create")
+policies = Registry().build({
+    "version": 1,
+    "trigger": {"name": "change", "options": {"metrics": {"gain": {"low": 1, "high": 3}}}},
+    "budget": {"name": "reserve", "options": {"reviews": 5, "priority": 50}}})
+collector = Collector("synthetic", "lab", (), now.timestamp)  # no source yet
+planner = ReviewPlanner(book, collector, now.timestamp, policies)
+planner.track("g", (Need("gain"),))
+step = planner.next()
+assert (step.reason, step.missing) == ("observe", (("gain", "undeclared"),))
+```
+
+Call `next()` when something may have changed. If it returns a `review`, reason about its
+readings and pass the reply, `review` or `observe`, to `settle()`. Only the reason
+`proposed` carries an intent. The other reasons say why there is none, and `observe`
+names the metrics that are missing. Nothing runs by itself or sends a command.
+
+| Policy | Names (default first) | Options |
+|---|---|---|
+| `sufficiency` | `every-need` | `max_age` in seconds by metric |
+| | `at-least` | `count`, `required` metrics, `max_age` |
+| `trigger` | `change` | `low`, `high`, `debounce`, `metrics` with own `low` and `high`, `tolerant` |
+| | `period` | `every`, `debounce` |
+| `priority` | `highest-priority`, `longest-waiting` | none |
+| `budget` | `goal-budget` | none |
+| | `reserve` | the last `reviews` go only to goals of at least this `priority` |
+
+- **Defaults:** they decide like the synthetic scheduler: 0.5 to rearm, 1 to trigger, 250 ms
+  between reviews, highest priority first. One thing differs: a time requested with
+  `observe_at` stays open when the goal is revised.
+- **Triggers:** a new goal revision and a due `observe_at` always trigger. A number is
+  compared with the first one reviewed. Any change of a state or boolean triggers.
+- **Newer readings:** a reply is refused as `superseded` when any reading changed in the
+  meantime. With `tolerant`, a change of at most `low` is accepted. Use it when replies take
+  longer than the time between samples.
+- **Fixed rules:** no policy can review a goal that is not the preferred active one, use
+  evidence the collector does not hold, exceed the goal's budget or the session's
+  `reviews`, open two reviews at once, or accept a reply for a cancelled, revised or
+  expired goal. A policy that fails or returns something invalid stops the review.
+- **Your own policy:** subclass an interface in `reasoning.policies` and call
+  `Registry.register(role, name, class)` in trusted code. A configuration can only name
+  registered classes. It cannot import or run anything.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
@@ -1306,7 +1367,7 @@ anything.
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
-| `reasoning` | `scheduler` | yes |
+| `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
 | `coordination` | `commitments`, `cooperation` | no |
