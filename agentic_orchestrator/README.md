@@ -374,6 +374,11 @@ that app declares.
 - **Limits:** one read at a time, one retry after a lost connection, 1 MiB per answer, no
   redirects, proxies or compression. A token is sent only over HTTPS or loopback.
 
+On HTTP 413 the reader retries only the selected nodes, one GET per node within the same
+deadline. Following then uses one cursor per node and asks for one entry per node at a time.
+The views are independent in time. A single node that still exceeds the limit is unavailable.
+If your controller predates this limit, upgrade it before enabling large exports.
+
 #### Following the export
 
 `read` returns the latest sample per series. `subscribe` on the same source returns

@@ -805,6 +805,10 @@ curl 'http://localhost:8000/observations?after=120&limit=100'
 | `limit` | Page size with `after` (default 50, at most 100). Continue from `next` |
 | `max_age` | Seconds before an observation counts as `stale` (default 30) |
 
+- The entire response body, including metadata, is limited to 1 MiB. History can return fewer
+  than `limit` rows. Continue from `next`. If a complete latest view or a single row with its
+  metadata cannot fit, HTTP 413 asks you to narrow the scope. Read individual nodes and
+  keep each node's own `instance` and `next`. No partial latest view is returned.
 - Each node has a `status` (`ok`, `stale` or `none`), the number of messages refused by
   reason, and the apps that read it with the commands they declare.
 - `sent_at` is when the node sent the message, by the node's clock. It is not the time of

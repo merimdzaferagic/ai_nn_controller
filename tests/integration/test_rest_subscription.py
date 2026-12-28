@@ -82,10 +82,11 @@ def test_every_app_keeps_its_own_position():
     one, two = page(level(5)), json.loads(page(level(7), next=8).split(b"\r\n\r\n", 1)[1])
     for item in two["nodes"].values():
         item["apps"] = {"Two": {"measurements": "all", "commands": []}}
-    empty = json.loads(json.dumps(two)) | {"observations": []}
-    records, paths = follow(one, reply(two), page(next=5), reply(empty), page(next=5), count=2, extra=0.15,
+    # Wait for actual samples on the second poll instead of racing a fixed sleep.
+    later = two | {"observations": [level(10)], "next": 10}
+    records, paths = follow(one, reply(two), page(level(9)), reply(later), count=4,
                             source=source, selection=Selection(("rx.level",)))
-    assert [brief(r) for r in records] == [5, 7]
+    assert [brief(r) for r in records] == [5, 7, 9, 10]
     assert "app=Reader" in paths[2] and "after=5&" in paths[2] and "app=Two" in paths[3] and "after=8&" in paths[3]
 
 
@@ -285,7 +286,8 @@ def test_following_is_optional_and_the_message_broker_is_not_supported():
 
 # The controller's own export
 
-def test_the_real_export_is_followed_through_loss_and_restart(monkeypatch):
+@pytest.mark.parametrize("wide", [False, True])
+def test_the_real_export_is_followed_through_loss_and_restart(monkeypatch, wide):
     pytest.importorskip("fastapi")
     pytest.importorskip("zmq")
     uvicorn = pytest.importorskip("uvicorn")
@@ -297,8 +299,14 @@ def test_the_real_export_is_followed_through_loss_and_restart(monkeypatch):
 
     app = type("Reader", (), {"u_name": "Reader", "cell_ids": [3, 4], "control_functions": {4: ["SET"]},
                               "read_measurements": {3: ["level", "mode"], 4: ["level"]}})
+    if wide:
+        app.cell_ids.extend(range(10, 34))
+        app.read_measurements.update({n: ["blob"] for n in range(10, 34)})
     controller = type("Controller", (), {"observations": ObservationStore([app], 5), "shutdown": lambda self: None,
                                          "_run_controller_only": lambda self: None})()
+    if wide:
+        for n in range(10, 34):
+            controller.observations.record(n, json.dumps({"blob": "x" * 55000}))
     monkeypatch.setenv(SETTING, "5")
     monkeypatch.setattr(AicManager, "get_routers", classmethod(lambda cls: {}))
     api = create_app(controller)
@@ -312,6 +320,7 @@ def test_the_real_export_is_followed_through_loss_and_restart(monkeypatch):
         item = build(origin, clock=time.time, timeout=5, interval=0.1)
         stream = item.subscribe(Selection(("rx.level",), (AMP, ROADM)))
         send(3, 1, 2)
+        assert [brief(r) for r in await item.read(LEVELS)] == [2]
         seen = [await anext(stream), await anext(stream)]
         send(4, 5)
         send(3, 3, 4)
@@ -335,6 +344,29 @@ def test_the_real_export_is_followed_through_loss_and_restart(monkeypatch):
         seen = asyncio.run(go("http://127.0.0.1:%d" % listener.getsockname()[1]))
         server.should_exit = True
         thread.join(5)
-    assert seen == [("3", 2), ("4", "no-sample"), ("3", 3), ("3", 4), ("4", 5),
+    # Separate node pages can interleave. Order within each series is invariant.
+    middle = [("3", 3), ("4", 5), ("3", 4)] if wide else [("3", 3), ("3", 4), ("4", 5)]
+    assert seen == [("3", 2), ("4", "no-sample"), *middle,
                     ("3", "gap"), *(("3", value) for value in range(15, 20)),
                     ("3", "restart"), ("3", 30), ("4", "restart"), ("4", "no-sample")]
+
+
+def test_oversized_export_uses_only_selected_nodes_and_independent_cursors():
+    def single(node, seq, watermark, instance="first"):
+        return reply(answer(level(seq, node=node), nodes=(node,), next=watermark, instance=instance))
+
+    large = reply({}, status="413 Content Too Large")
+    selection = Selection(("rx.level",), (AMP, ROADM))
+    samples, paths = follow(large, single(3, 1, 2), single(4, 4, 4),
+                            single(3, 3, 3), single(4, 5, 5), count=4, selection=selection)
+    assert [brief(record) for record in samples] == [1, 4, 3, 5]
+    assert "node=3" in paths[3] and "after=2&" in paths[3]
+    assert "node=4" in paths[4] and "after=4&" in paths[4]
+
+    async def read():
+        async with Stub(large, single(3, 6, 6)) as stub:
+            item = build(stub.origin)
+            result = await item.read(LEVELS)
+            assert [brief(record) for record in result] == [6]
+            assert len(stub.requests) == 2 and "node=3" in stub.requests[1]
+    asyncio.run(read())

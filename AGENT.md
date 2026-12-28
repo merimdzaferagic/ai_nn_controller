@@ -792,6 +792,11 @@ apps need no code change. Nothing new runs until you configure it.
 3. Rebuild the Orchestrator's image and configure only the parts you need. A goal volume from the
    earlier version works unchanged.
 
+Upgrade the REST reader with the export. A latest view over 1 MiB returns HTTP 413 and
+the new reader switches to separate node cursors. Guard clients must resolve and inspect
+the target before approval (see [the guard guide](agentic_orchestrator/GUARDED.md)).
+Upgrading cancels unbound pending approvals and preserves replay history.
+
 To roll back, unset the variable or restore the previous app image. Stop the Orchestrator and restore
 its previous image. The goal volume still works. The journal and the guard's ledger have their own
 volumes, and the earlier version does not read them. Keep the ledger if you may use the guard again,

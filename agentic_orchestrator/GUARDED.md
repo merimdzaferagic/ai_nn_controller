@@ -126,12 +126,23 @@ root compose file publishes the ports of Redis, the register and the broker on y
    cat guarded/request.json
    ```
 
-7. Approve exactly this request for two minutes as bob, run it, and look at the result:
+7. As bob, resolve the action and inspect the target alongside the request.
 
    ```sh
    guard() { cat guarded/bob.token - | docker compose -p aic-guarded exec -T action_guard \
      python -I -S /client.py; }
+   python -c 'import json
+   print(json.dumps({"action":"resolve","name":json.load(open("guarded/request.json"))["action"]}))' \
+     | guard > guarded/target.json
+   cat guarded/target.json
+   ```
+
+   Check the environment, controller, app, operation, node, resource, limits and readback fields.
+   Only if they match your intent, approve the saved pair for two minutes and run it.
+
+   ```sh
    python -c 'import json, time; print(json.dumps({"action": "approve",
+     "target": json.load(open("guarded/target.json"))["target"],
      "request": json.load(open("guarded/request.json")), "expires_at": time.time() + 120}))' | guard
    ID=$(python -c 'import json; print(json.load(open("guarded/request.json"))["id"])')
    echo "{\"action\": \"run\", \"id\": \"$ID\"}" | guard
@@ -165,13 +176,20 @@ root compose file publishes the ports of Redis, the register and the broker on y
 
 | Request | Effect |
 | --- | --- |
-| `{"action": "approve", "request": {...}, "expires_at": T}` | Approves this exact request until `T`, or until it expires itself. |
+| `{"action": "resolve", "name": NAME}` | Shows this approver the current target of an allowed action. Grants no approval. |
+| `{"action": "approve", "request": {...}, "target": {...}, "expires_at": T}` | Approves this exact request and resolved target until `T`, or until it expires itself. |
 | `{"action": "run", "id": ID}` | Checks everything again and sends it once. |
 | `{"action": "show", "id": ID}` | Shows the state, receipt, readings and outcome. |
 | `{"action": "cancel", "id": ID}` | Ends an approval that was not sent, also while `run` is checking it. |
-| `{"action": "stop"}` | Sends nothing more, also after a restart, and ends every open approval. |
+| `{"action": "stop"}` | Ends open approvals across restarts. A call past its final stop check can still arrive. |
 | `{"action": "resume"}` | Allows new approvals after a stop. |
 | `{"action": "list"}` | Lists the actions and says whether the guard is stopped. |
+
+Approval requires the exact `guard-target/1` returned by `resolve`. The guard rechecks it
+before dispatch, including after restart. An older client without a target cannot approve.
+On upgrade the guard cancels pending entries without a binding and keeps their IDs for replay
+protection. Keep the upgraded ledger with the upgraded guard. Do not roll back to a stale copy.
+A controller address identifies the configured endpoint only. Secure its network and DNS separately.
 
 Any approver may stop and resume. `unavailable` means that the ledger could not be written. A `stop`
 or `cancel` then holds only until the guard restarts, so repeat it until the reply says `"ok": true`. A refused `run` leaves the approval open until it expires, so
@@ -185,6 +203,7 @@ you can fix the cause and try again. Nothing was sent. The reasons are:
 | `old-evidence` | The evidence expired during the checks. |
 | `not-an-operation` | The configured operation is not one that checks actions, or a command has taken its name. |
 | `environment`, `unknown-action`, `parameters`, `expectation` | The guard's configuration changed after the approval. |
+| `target-changed` | The approved mapping no longer matches. Check the configuration before reviewing a new request. |
 | `approver` | The person who approved it may no longer approve this action. |
 | `busy` | Another action is being checked or has no outcome yet. |
 | `clock` | The clock is behind a time that the guard has already seen. See [below](#what-the-results-mean). |

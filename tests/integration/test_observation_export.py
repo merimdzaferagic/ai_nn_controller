@@ -396,3 +396,45 @@ def test_recording_is_cheap(store):
     for _ in range(2000):
         store.record(3, message)
     assert time.perf_counter() - began < 2
+
+
+def test_large_latest_requires_narrower_scope(monkeypatch):
+    monkeypatch.setenv(SETTING, "2")
+    nodes = range(24)
+    wide = type("Wide", (), {"u_name": "Wide", "cell_ids": nodes, "control_functions": {},
+                             "read_measurements": {n: ["blob"] for n in nodes}})
+    store = ObservationStore([wide], 2)
+    for n in nodes:
+        store.record(n, json.dumps({"blob": "x" * 55000}))
+    api = TestClient(create_app(controller(store, (wide,))))
+    response = api.get("/observations")
+    assert len(response.content) <= observations.PAGE_BYTES
+    assert response.status_code == 413
+    for n in nodes:
+        one = api.get(f"/observations?node={n}")
+        assert one.status_code == 200
+        assert one.json()["observations"][0]["seq"] == n + 1
+
+
+def test_page_budget_includes_metadata_and_unicode(monkeypatch):
+    monkeypatch.setenv(SETTING, "2")
+    store = ObservationStore([Reader], 2, clock=lambda: 100)
+    for n in (3, 4):
+        store.record(n, json.dumps({"level": "é" * 50}))
+    api = TestClient(create_app(controller(store)))
+    size = len(api.get("/observations?after=0").content)
+    monkeypatch.setattr(observations, "PAGE_BYTES", size)
+    assert len(api.get("/observations?after=0").json()["observations"]) == 2
+    monkeypatch.setattr(observations, "PAGE_BYTES", size - 1)
+    first = api.get("/observations?after=0")
+    assert len(first.content) < size and first.json()["next"] == 1
+    assert [r["seq"] for r in api.get("/observations?after=1").json()["observations"]] == [2]
+
+
+def test_even_a_single_oversized_summary_never_returns_a_success(monkeypatch):
+    monkeypatch.setenv(SETTING, "2")
+    monkeypatch.setattr(observations, "PAGE_BYTES", 128)
+    api = TestClient(create_app(controller(ObservationStore([Reader], 2))))
+    for path in ("/observations?node=3", "/observations?node=3&after=0"):
+        reply = api.get(path)
+        assert reply.status_code == 413 and len(reply.content) <= observations.PAGE_BYTES

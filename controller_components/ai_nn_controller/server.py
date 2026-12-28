@@ -23,11 +23,12 @@ from typing import Optional
 import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from .managers.AicManager import AicManager
 from .mcp.fastapi_integration import create_mcp_router
 from .mcp.tool_registry import MCPToolRegistry
 from .observability import GLOBAL_METRICS, bind_context, safe_exception, structured_log
-from .observations import observations_per_node
+from .observations import SnapshotTooLarge, observations_per_node
 from .config import vprint
 
 # Global controller reference (set by create_app)
@@ -196,7 +197,9 @@ def create_app(controller=None):
             if store is None:
                 raise HTTPException(status_code=503, detail="The controller has not started")
             try:
-                return store.read(app, node, after, limit, max_age)
+                return JSONResponse(store.read(app, node, after, limit, max_age))
+            except SnapshotTooLarge:
+                raise HTTPException(status_code=413, detail="Select a narrower app or node scope") from None
             except KeyError:
                 raise HTTPException(status_code=404, detail="No such app or node") from None
 

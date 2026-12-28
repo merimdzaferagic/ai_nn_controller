@@ -170,7 +170,9 @@ class Lab:
     def approve(self, found=None, until=1100, **options):
         found = found or request()
         self.open[found["id"]] = found
-        return self.send({"action": "approve", "request": found, "expires_at": until}, **options)
+        target = self.guard._config.target("set", "bob")
+        return self.send({"action": "approve", "target": target, "request": found,
+                          "expires_at": until}, **options)
 
     def act(self, name, key=None, **options):
         return self.send({"action": name, "id": key or request()["id"]}, **options)
@@ -985,7 +987,9 @@ class Parts:
         return reply
 
     def approve(self, found):
-        return self.ask({"action": "approve", "request": found, "expires_at": time.time() + 60})
+        target = self.ask({"action": "resolve", "name": found["action"]})["target"]
+        return self.ask({"action": "approve", "target": target, "request": found,
+                         "expires_at": time.time() + 60})
 
     def finish(self, key):
         return eventually(lambda: (lambda e: e["outcome"] and e)(self.ask({"action": "show", "id": key})), 10)
@@ -1118,3 +1122,66 @@ def test_without_the_guard_nothing_can_reach_the_app(tmp_path):
     source = (ROOT / "agentic_orchestrator/runtime/actions.py").read_text()
     assert not any(word in source for word in ("http", "urllib", "submit"))
     assert guarded.main([str(tmp_path / "guard.json"), str(tmp_path)]) == "invalid guard configuration"
+
+
+@pytest.mark.parametrize("change", [
+    {"node": 93}, {"app": "Another"}, {"operation": "other"},
+    {"readings": {"level": {"field": "other", "unit": "points"}}},
+    {"parameters": {"level": {"low": 0, "high": 20}, "mode": {"choices": ["slow", "fast"]}}},
+    {"controller": "http://replacement:8000"},
+])
+def test_pending_approval_cannot_move_after_restart(lab, change):
+    assert lab.approve()["ok"]
+    lab.doc = settings(**change) if "controller" in change else settings(actions=[action(**change)])
+    lab.restart()
+    assert lab.run() == "target-changed"
+    assert not lab.world.calls
+
+
+def test_an_unbound_approval_is_refused(lab):
+    assert lab.send({"action": "approve", "request": request(), "expires_at": 1100})["error"] == "invalid"
+    assert not lab.world.calls
+
+
+def test_approver_reviews_the_exact_mapping_before_approval(lab):
+    resolve = {"action": "resolve", "name": "set"}
+    assert lab.send(resolve, OTHER)["error"] == "forbidden"
+    target = lab.send(resolve)["target"]
+    assert target["schema"] == "guard-target/1" and target["action"]["node"] == 92
+    assert target["controller"] == {"host": "controller", "port": 8000}
+    approve = {"action": "approve", "request": request(), "expires_at": 1100, "target": target}
+    lab.doc = settings(actions=[action(node=93)])
+    lab.restart()
+    assert lab.send(approve)["error"] == "target-changed"
+    assert lab.act("run")["error"] == "not-found" and not lab.world.calls
+
+
+def test_restart_keeps_only_bound_approvals(lab):
+    approved = lab.approve()
+    approved["target"]["action"]["node"] = 93  # replies cannot mutate the ledger
+    lab.restart()
+    assert lab.act("show")["target"]["action"]["node"] == 92
+    assert lab.run()["delivery"] == "queued"
+    assert lab.world.calls[0][1]["node_id"] == 92
+
+
+def test_old_ledger_cancels_unbound_requests_without_erasing_history(lab):
+    lab.approve()
+    lab.guard._ledger.actions[request()["id"]].pop("target")
+    lab.guard._ledger.save()
+    lab.restart()
+    assert lab.act("show")["reason"] == "unbound"
+    assert lab.run() == "cancelled" and lab.approve()["error"] == "repeated"
+    assert not lab.world.calls
+
+
+def test_change_while_confirming_cannot_redirect_an_action(lab):
+    lab.approve()
+    ask = lab.guard._ask
+
+    def change(path, question):
+        lab.guard._config.actions["set"].node = 93
+        return ask(path, question)
+
+    lab.guard._ask = change
+    assert lab.run() == "target-changed" and not lab.world.calls

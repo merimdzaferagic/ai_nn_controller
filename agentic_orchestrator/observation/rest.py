@@ -8,7 +8,7 @@ from .metrics import _require
 from .transport import PolledSource, Refused, factory
 
 EXPORT = "controller-observations/1"
-PAGE = 15  # The controller keeps messages up to 64 KiB, so a full page fits in MAX_BODY.
+PAGE = 15  # The controller can return fewer rows to fit its byte budget.
 MIN_INTERVAL, MAX_INTERVAL = 0.1, 60
 
 _ANSWER = {"schema", "instance", "now", "next", "nodes", "observations"}
@@ -52,14 +52,27 @@ class RESTObservationSource(PolledSource):
         try:
             return "read", self._export(app, await self._request(app, max_age))
         except Refused as exc:
+            if exc.code == 413:
+                found = {}
+                for node in nodes:
+                    doc = await self._request(app, max_age, node=node)
+                    found.update(self._export(app, doc))
+                return "read", found
             if str(exc) != "not-offered" or not self._legacy or app is None:
                 raise
         return "legacy", self._old(app, await self._transport.request(f"/apps/{name}/measurements"))
 
-    async def _request(self, app, max_age, after=None):
+    async def _request(self, app, max_age, after=None, node=None):
         path = "" if app is None else f"app={quote(app, safe='')}&"
-        path += f"max_age={max_age:g}" + ("" if after is None else f"&after={after}&limit={PAGE}")
-        return await self._transport.request("/observations?" + path)
+        if node is not None:
+            path += f"node={node}&"
+        path += f"max_age={max_age:g}"
+        if after is not None:
+            path += f"&after={after}&limit={PAGE if node is None else 1}"
+        doc = await self._transport.request("/observations?" + path)
+        if node is not None:
+            _require(set(doc["nodes"]) == {node}, "wrong node scope")
+        return doc
 
     def _nodes(self, app, doc):
         """Check the answer and return the fields offered per node, or None for all."""
@@ -104,16 +117,39 @@ class RESTObservationSource(PolledSource):
 
     # Following
 
-    async def _page(self, app, max_age, cursor):
+    async def _follow(self, app, nodes, max_age, cursor):
+        """On overflow keep a separate watermark for each selected node.
+
+        A later node's snapshot can include writes made after the first GET.
+        Advancing all nodes to its sequence would silently lose those writes.
+        """
+        if not isinstance(cursor, dict):
+            try:
+                return await self._page(app, max_age, cursor)
+            except Refused as exc:
+                if exc.code != 413:
+                    raise
+            cursor = dict.fromkeys(nodes, cursor)
+        rows, states, positions, more = [], {}, {}, False
+        for node in nodes:
+            _, (samples, status, position, pending) = await self._page(
+                app, max_age, cursor[node], node)
+            rows.extend(samples)
+            states.update(status)
+            positions[node] = position
+            more |= pending
+        return "read", (rows, states, positions, more)
+
+    async def _page(self, app, max_age, cursor, node=None):
         """Return the page after a cursor (instance, sequence), and the next cursor.
 
         Another instance means that the controller restarted and counts from one again,
         so the page starts over from the latest samples.
         """
-        doc = await self._request(app, max_age, cursor and cursor[1])
+        doc = await self._request(app, max_age, cursor and cursor[1], node)
         restarted = bool(cursor) and doc["instance"] != cursor[0]
         if restarted:
-            cursor, doc = None, await self._request(app, max_age)
+            cursor, doc = None, await self._request(app, max_age, node=node)
         nodes = self._nodes(app, doc)
         rows = [self._row(row) for row in doc["observations"]]
         after, order = cursor[1] if cursor else 0, [row["seq"] for row in doc["observations"]]
@@ -125,7 +161,7 @@ class RESTObservationSource(PolledSource):
                          for item in doc["nodes"].values()), "invalid page")
         states = {node: "restart" if restarted else "gap" if item["gap"] else item["status"]
                   for node, item in doc["nodes"].items()}
-        return "read", (rows, states, (doc["instance"], doc["next"]), len(rows) >= PAGE)
+        return "read", (rows, states, (doc["instance"], doc["next"]), len(rows) >= (PAGE if node is None else 1))
 
     def _events(self, metrics, places, answer, now):
         """Yield the samples of one page, and why a series has none."""
@@ -161,7 +197,7 @@ class RESTObservationSource(PolledSource):
         cursors, said, failed = {}, {}, {}
 
         def ask(app, nodes, max_age):
-            return self._page(app, max_age, cursors.get(app))
+            return self._follow(app, nodes, max_age, cursors.get(app))
 
         while not self._closed:
             answers = await self._fetch(places, max(m.max_age for m in metrics), ask)

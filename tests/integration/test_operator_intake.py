@@ -439,7 +439,9 @@ def test_the_socket_answers_limits_and_slows_guessing(desk):
             assert 0.3 <= time.monotonic() - began < 1
             assert await send(b"x" * 40000) == b""
             guesses = [asyncio.create_task(send(line(DRAFT, "x" * 40))) for _ in range(4)]
-            await asyncio.sleep(0.05)
+            async with asyncio.timeout(2):
+                while desk.intake._open != 4:
+                    await asyncio.sleep(0)
             assert await send(line({"action": "list"})) == b""  # all four connections are taken
             assert all(json.loads(reply)["error"] == "unauthorized" for reply in await asyncio.gather(*guesses))
             assert json.loads(await send(line({"action": "list"})))["ok"]

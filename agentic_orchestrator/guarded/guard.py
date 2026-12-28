@@ -41,7 +41,7 @@ _APP = re.compile(r"[A-Za-z0-9_]{1,64}")
 _REQUEST = {"schema", "id", "goal", "revision", "decision", "evidence", "environment_type",
             "environment_id", "resource", "action", "parameters", "expect", "created_at",
             "expires_at"}
-_ENTRY = {"request", "by", "approved_at", "expires_at", "state", "reason", "submitted_at",
+_ENTRY = {"target", "request", "by", "approved_at", "expires_at", "state", "reason", "submitted_at",
           "delivery", "command", "receipt", "readings", "outcome"}
 
 
@@ -95,7 +95,7 @@ class Action:
         _require(_name(self.name) and _name(self.resource) and type(self.node) is int
                  and all(type(item[k]) is str and _APP.fullmatch(item[k])
                          for k in ("app", "operation")))
-        self.app, self.tool = item["app"], f"{item['app']}_{item['operation']}"
+        self.app, self.operation = item["app"], item["operation"]
         self._parameters, self._readings = item["parameters"], item["readings"]
         _require(type(self._parameters) is dict and len(self._parameters) <= MAX_ITEMS
                  and not self._parameters.keys() & {"action", "expires_at", "node_id"})
@@ -112,6 +112,15 @@ class Action:
         for metric, where in self._readings.items():
             _require(_name(metric) and type(where) is dict and where.keys() == {"field", "unit"}
                      and all(type(v) is str and v for v in where.values()))
+
+    @property
+    def tool(self):
+        return f"{self.app}_{self.operation}"
+
+    def description(self):
+        return {"name": self.name, "app": self.app, "operation": self.operation,
+                "node": self.node, "resource": self.resource,
+                "parameters": self._parameters, "readings": self._readings}
 
     def check(self, parameters, expect):
         """Raise unless these values and expectations are allowed."""
@@ -173,6 +182,18 @@ class Config:
             self.approvers[item["token_sha256"]] = item["name"], frozenset(item["actions"])
         _require(len({name for name, _ in self.approvers.values()}) == len(self.approvers))
 
+    def target(self, name, approver):
+        """Detach the complete execution mapping from the mutable configuration."""
+        action = self.actions.get(name)
+        if action is None:
+            raise Refused("unknown-action")
+        return load(_encode({
+            "schema": "guard-target/1", "approver": approver,
+            "environment": {"type": self.environment[0], "id": self.environment[1]},
+            "controller": {"host": self.host, "port": self.port},
+            "orchestrator": self.orchestrator, "assurance": self.assurance,
+            "window": self.window, "action": action.description()}))
+
 
 def read_config(path):
     with open(path, "rb") as stream:
@@ -211,6 +232,11 @@ class Ledger:
                  and type(found["stopped"]) is bool and _number(found["last"])
                  and type(found["actions"]) is dict)
         for key, entry in found["actions"].items():
+            # Keep replay history, but never infer a target for a legacy approval.
+            if type(entry) is dict and entry.keys() == _ENTRY - {"target"}:
+                entry["target"] = None
+                if entry["state"] == "approved":
+                    entry |= {"state": "cancelled", "reason": "unbound"}
             _require(type(entry) is dict and entry.keys() == _ENTRY
                      and entry["request"]["id"] == key
                      and entry["state"] in ("approved", "submitted", "cancelled", "expired"))
@@ -386,11 +412,18 @@ class Guard:
             _require(request.keys() == {"action"})
             about["action"] = action
             return getattr(self, f"_{action}")()
+        if action == "resolve":
+            _require(request.keys() == {"action", "name"} and _name(request["name"]))
+            about["action"] = action
+            if request["name"] not in allowed:
+                raise Refused("forbidden")
+            return {"target": self._config.target(request["name"], name)}
         _require(action in ("approve", "run", "cancel", "show"))
         about["action"] = action
         if action == "approve":
-            _require(request.keys() == {"action", "request", "expires_at"})
-            return self._approve(name, allowed, request["request"], request["expires_at"], about)
+            _require(request.keys() == {"action", "request", "expires_at", "target"})
+            return self._approve(name, allowed, request["request"], request["expires_at"],
+                                 request["target"], about)
         _require(request.keys() == {"action", "id"} and type(request["id"]) is str
                  and _DIGEST.fullmatch(request["id"]))
         about["id"] = key = request["id"]
@@ -443,7 +476,7 @@ class Guard:
 
     # Approval
 
-    def _approve(self, name, allowed, request, expires_at, about):
+    def _approve(self, name, allowed, request, expires_at, target, about):
         _require(type(request) is dict and request.keys() == _REQUEST
                  and request["schema"] == REQUEST and type(request["id"]) is str
                  and all(_name(request[k]) for k in (
@@ -469,6 +502,9 @@ class Guard:
         if request["resource"] != action.resource:
             raise Refused("resource")
         action.check(request["parameters"], request["expect"])
+        resolved = self._config.target(action.name, name)
+        if _encode(target) != _encode(resolved):
+            raise Refused("target-changed")
         with self._lock:
             now = self._now()
             if not request["created_at"] <= now < min(expires_at, request["expires_at"]):
@@ -479,7 +515,7 @@ class Guard:
                 raise Refused("repeated")
             self._room(now)
             entry = dict.fromkeys(_ENTRY) | {
-                "request": request, "by": name, "approved_at": now, "state": "approved",
+                "request": request, "target": resolved, "by": name, "approved_at": now, "state": "approved",
                 "expires_at": min(expires_at, request["expires_at"]), "readings": []}
             self._ledger.actions[request["id"]] = entry
             try:
@@ -529,6 +565,10 @@ class Guard:
         finally:
             self._running.release()
 
+    def _bound(self, entry):
+        current = self._config.target(entry["request"]["action"], entry["by"])
+        return _encode(current) == _encode(entry["target"])
+
     def _check_and_send(self, entry):
         request = entry["request"]
         with self._lock:
@@ -543,6 +583,10 @@ class Guard:
             if action is None or action.resource != request["resource"]:
                 raise Refused("unknown-action")
             action.check(request["parameters"], request["expect"])
+            if not self._bound(entry):
+                raise Refused("target-changed")
+            # Dispatch and read back from the approved snapshot, never a live alias.
+            action = Action(entry["target"]["action"])
             if any(e["state"] == "submitted" and e["outcome"] is None
                    for e in self._ledger.actions.values()):
                 raise Refused("busy")
@@ -561,6 +605,8 @@ class Guard:
         until = self._stands(request)  # last, because a goal can be withdrawn at any time
         with self._lock:
             now = self._ready(entry)
+            if not self._bound(entry):
+                raise Refused("target-changed")
             if now >= until:
                 raise Refused("old-evidence")
             stops = self._stops
@@ -631,6 +677,9 @@ class Guard:
                      "expires_at": entry["expires_at"]}
         delivery, command, reason = "unknown", None, None
         with self._lock:
+            if not self._bound(entry):
+                self._update(entry, delivery="refused", reason="target-changed")
+                return
             stopped = self._stops != stops  # also if it was lifted since
         if stopped:
             self._update(entry, delivery="refused", reason="stopped")

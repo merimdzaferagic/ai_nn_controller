@@ -29,6 +29,15 @@ MAX_BYTES = 64 * 1024
 PAGE_BYTES = 1024 * 1024
 
 
+class SnapshotTooLarge(ValueError):
+    """A complete snapshot or a single history entry needs a narrower scope."""
+
+
+def _size(value):
+    # Same compact UTF-8 representation as the endpoint's JSONResponse.
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode())
+
+
 def observations_per_node():
     """Return how many observations to keep per node; 0 means the export is off."""
     raw = (os.getenv(SETTING) or "0").strip()
@@ -145,21 +154,29 @@ class ObservationStore:
             chosen = rows[-1:] if after is None else [row for row in rows if row["seq"] > after]
             found += [(row, known, declared) for row in chosen]
         found.sort(key=lambda item: item[0]["seq"])
-        observations, size = [], 0
+        observations = []
+        page = {"schema": SCHEMA, "instance": self.instance, "now": now, "next": following,
+                "nodes": summary, "observations": observations}
+        # Include the complete summary and framing. A continuation can only
+        # shorten the sequence number, never make this estimate smaller.
+        size = _size(page)
+        if size > PAGE_BYTES:
+            raise SnapshotTooLarge
         for row, known, declared in found:
-            if after is not None and observations and (len(observations) == limit
-                                                      or size + len(row["text"]) > PAGE_BYTES):
-                following = observations[-1]["seq"]
-                break
-            size += len(row["text"])
             values = json.loads(row["text"])
-            observations.append({
+            item = {
                 "seq": row["seq"], "node": known,
                 "values": {key: value for key, value in values.items() if declared is None or key in declared},
                 **{key: row[key] for key in ("sent_at", "received_at", "source", "message_id", "correlation_id")},
-                "stale": stale(row)})
-        return {"schema": SCHEMA, "instance": self.instance, "now": now, "next": following,
-                "nodes": summary, "observations": observations}
+                "stale": stale(row)}
+            size += _size(item) + bool(observations)  # comma between entries
+            if size > PAGE_BYTES or (after is not None and len(observations) == limit):
+                if after is None or not observations:
+                    raise SnapshotTooLarge  # never return a partial latest view or skip a row
+                page["next"] = observations[-1]["seq"]
+                break
+            observations.append(item)
+        return page
 
     def _scope(self, name, node):
         reads, commands = self._apps[name][node]

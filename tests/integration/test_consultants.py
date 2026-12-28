@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 from math import ceil
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -312,10 +313,25 @@ async def test_the_connection_is_closed_after_a_reply(tmp_path):
 
 
 def test_the_dummy_twin_needs_a_path_and_refuses_a_network(tmp_path):
-    for args in ([], [str(tmp_path / "s")]):
-        done = subprocess.run([sys.executable, "-I", "-S", SERVER, *args], capture_output=True, text=True, timeout=5)
-        assert (done.returncode, done.stderr) == (1, "expected a socket path and no network\n") or (
-            args and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"})
+    command = [sys.executable, "-I", "-S", SERVER]
+    path = tmp_path / "s"
+    for args in ([], [str(path)]):
+        if args and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}:
+            # With only loopback the server should start and stay up.
+            with subprocess.Popen(command + args, stdout=subprocess.PIPE) as process:
+                try:
+                    assert select.select([process.stdout], [], [], 5)[0]
+                    assert process.stdout.readline() == b"DUMMY twin ready\n"
+                    assert path.is_socket()
+                    process.terminate()
+                    assert process.wait(5) == 0
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        else:
+            done = subprocess.run(command + args, capture_output=True, text=True, timeout=5)
+            assert (done.returncode, done.stderr) == (1, "expected a socket path and no network\n")
+            assert not path.exists()
 
 
 # Panel
