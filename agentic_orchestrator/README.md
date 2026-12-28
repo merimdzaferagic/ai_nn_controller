@@ -1355,6 +1355,62 @@ names the metrics that are missing. Nothing runs by itself or sends a command.
   `Registry.register(role, name, class)` in trusted code. A configuration can only name
   registered classes. It cannot import or run anything.
 
+## Optional review loop
+
+The service can watch sources and have due goals reviewed by itself. The loop is off by
+default and only observes. It needs the [operator intake](#optional-operator-intake),
+because it reviews only goals that an operator activated.
+
+Name a configuration file in `AGENTIC_COORDINATOR`. Like the operator file, it must be
+readable by user 10001 and not writable by its group or others. This one reads one value of
+node 3 from a controller that has its [observation export](#reading-from-the-controllers-rest-api) on:
+
+```json
+{"version": 1,
+ "environment": {"type": "synthetic", "id": "lab"},
+ "sources": [{
+   "type": "rest",
+   "source": {
+     "source_id": "controller", "producer": "dummy",
+     "environment_type": "synthetic", "environment_id": "lab", "trusted_time": true,
+     "metrics": [{"key": "gain", "type": "number", "unit": "dB", "max_age": 15}],
+     "resources": [{"node": "3", "resource": "node:3", "app": "NetworkApp1"}]},
+   "options": {"origin": "http://aic_server:8000", "fields": {"gain": "amp1_target_gain"},
+               "sampled_on_send": true}}],
+ "needs": [{"resource": "node:3", "metrics": ["gain"]}],
+ "policies": {"trigger": {"name": "change", "options": {"low": 1, "high": 3}}},
+ "adviser": "deterministic"}
+```
+
+The container has no network by default. To let it read a controller, join it to that
+network in your own compose file with `network_mode: !reset null` and `networks`. It opens
+no port there and sends the controller only reads.
+
+- **Work:** a new sample wakes the loop, and otherwise it looks once every `pause`. It
+  follows every active goal on a resource in `needs`, asks the
+  [review policies](#choosing-the-next-review) and has one goal reviewed at a time.
+- **Advisers:** `deterministic` answers `observe` when evidence is missing and `review`
+  otherwise. `mock` always answers `review`. Both run locally. A reply counts only if the
+  goal, its revision and its evidence still stand.
+- **Results:** each one is a log line marked `"audit": "review"`, without the goal's text.
+  With `AGENTIC_INSPECTION=true` the snapshot also has a `reviews` field with the state of
+  the loop and its sources and the latest results. It says nothing about whether a goal is
+  met.
+- **Failures:** a failed, late or outdated review is tried again up to `retries` times. A
+  source is read at its interval, whatever happened before. A source listed in `follow` is
+  followed instead, and is given up after ending `retries` times without a new sample.
+  Withdrawn evidence comes back only with a sample that is still valid. Nothing undoes a
+  revocation.
+- **Limits:** set them in `limits`. Seconds: `pause` 1, `gap` 0.1 between two checks, `poll`
+  1, `timeout` 1 per reply, `retry` 2. Counts: `retries` 3, `results` 64, `reviews` 1024 in
+  one session. It follows at most 32 goals.
+- **Lifetimes:** a metric's `max_age` and the goal's freshness must be longer than the time
+  between two samples of the node. Otherwise the evidence lapses before each new one.
+- **Restart:** the loop reads everything anew. Goals and withdrawals come from the goal
+  store. What a goal has spent of its budget is counted from zero again.
+- **Not available here:** controllers that need a token. Pass your own source registry to
+  `runtime.coordinator.configure` for those.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
@@ -1363,7 +1419,7 @@ anything.
 
 | Package | Contents | In the service image |
 |---|---|---|
-| `runtime` | `Service`, its configuration and backend selection | yes |
+| `runtime` | `Service`, its configuration and backend selection, `coordinator` | yes |
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |

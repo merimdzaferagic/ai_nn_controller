@@ -201,8 +201,11 @@ class Collector:
 
     # Collection
 
-    async def refresh(self, selection=Selection()):
-        """Read every source once, a bounded number at a time. One failure stays its own."""
+    async def refresh(self, selection=Selection(), only=None):
+        """Read every source once, or only the named ones, a few at a time.
+
+        One failure stays its own.
+        """
         limit = asyncio.Semaphore(self._reads)
 
         async def read(source_id, item):
@@ -217,10 +220,13 @@ class Collector:
                 except Exception:  # noqa: BLE001 - fail closed across a source boundary
                     self._lost(source_id, "failed")
 
-        await asyncio.gather(*(read(*pair) for pair in self._sources.items()))
+        await asyncio.gather(*(read(*pair) for pair in self._chosen(only)))
 
-    async def follow(self, selection=Selection()):
-        """Follow every source that can be followed, until cancelled or all have ended."""
+    async def follow(self, selection=Selection(), only=None):
+        """Follow every source that can be, or only the named ones.
+
+        Returns when all of them have ended.
+        """
         async def follow(source_id, item):
             reason = "ended"
             try:
@@ -231,8 +237,28 @@ class Collector:
                 reason = "failed"
             self._lost(source_id, reason)
 
-        await asyncio.gather(*(follow(*pair) for pair in self._sources.items()
+        await asyncio.gather(*(follow(*pair) for pair in self._chosen(only)
                                if isinstance(pair[1], SubscribingSource)))
+
+    @property
+    def environment(self):
+        return self._scope[1]
+
+    @property
+    def sources(self):
+        return tuple(self._sources)
+
+    @property
+    def followed(self):
+        """The sources that follow() can follow."""
+        return tuple(k for k, item in self._sources.items() if isinstance(item, SubscribingSource))
+
+    def accepted(self, source_id):
+        """Count the new samples of a source that became evidence since the last resync."""
+        return self._outcomes[source_id]["accepted"]
+
+    def _chosen(self, only):
+        return [(k, item) for k, item in self._sources.items() if only is None or k in only]
 
     def _lost(self, source_id, reason):
         now, source = self._clock(), self._sources[source_id].source

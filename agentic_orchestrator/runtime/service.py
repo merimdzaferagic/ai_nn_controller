@@ -7,12 +7,15 @@ import sys
 
 from .composition import configure
 
+MAX_FILE = 65536
+
 
 @dataclass(frozen=True, slots=True)
 class ServiceConfig:
     inspect: bool
     synthetic: bool
     intake: str | None = None
+    coordinator: str | None = None
 
     @classmethod
     def from_env(cls, env):
@@ -20,7 +23,12 @@ class ServiceConfig:
                   for name in ("AGENTIC_INSPECTION", "AGENTIC_SYNTHETIC_MCP")]
         if any(value not in ("true", "false") for value in values) or values == ["false", "true"]:
             raise ValueError("invalid inspection configuration")
-        return cls(*(value == "true" for value in values), env.get("AGENTIC_GOAL_INTAKE"))
+        return cls(*(value == "true" for value in values), env.get("AGENTIC_GOAL_INTAKE"),
+                   env.get("AGENTIC_COORDINATOR"))
+
+
+class _Invalid(Exception):
+    """A configuration that cannot be used. The cause is not printed."""
 
 
 class Service:
@@ -45,6 +53,9 @@ class Service:
             except (OSError, TypeError, ValueError):
                 print("Invalid goal intake configuration", file=sys.stderr)
                 return 2
+        if config.coordinator is not None and not found:
+            print("AGENTIC_COORDINATOR needs AGENTIC_GOAL_INTAKE", file=sys.stderr)
+            return 2
         try:
             book, _memory = configure(self._env, self._clock, assigned)
         except (OSError, ValueError):
@@ -75,21 +86,43 @@ class Service:
             print("Stored goals do not match the goal intake configuration", file=sys.stderr)
             return 1
 
-        async def run():
-            if config.inspect:
-                from ..observation.inspection import serve
-                async with intake.listen():
-                    await serve(book, config.synthetic)
-                return
+        async def wait():
             stopped = asyncio.Event()
             for sig in (signal.SIGTERM, signal.SIGINT):
                 asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
-            async with intake.listen():
-                print("Agentic Orchestrator running (observe-only)", flush=True)
-                await stopped.wait()
+            print("Agentic Orchestrator running (observe-only)", flush=True)
+            await stopped.wait()
 
-        asyncio.run(run())
+        async def run():
+            reviews = self._coordinator(config.coordinator, book, log)
+            async with intake.listen(), asyncio.TaskGroup() as group:
+                worker = group.create_task(reviews.run()) if reviews else None
+                if config.inspect:
+                    from ..observation.inspection import serve
+                    await serve(book, config.synthetic, reviews.status if reviews else None)
+                else:
+                    await wait()
+                if worker:
+                    worker.cancel()
+
+        try:
+            asyncio.run(run())
+        except _Invalid:
+            print("Invalid coordinator configuration", file=sys.stderr)
+            return 2
         return 0
+
+    @staticmethod
+    def _coordinator(path, book, log):
+        """Build the optional review loop, or return None when it is not configured."""
+        if path is None:
+            return None
+        from ..observation.metrics import load_file
+        from .coordinator import configure as coordinate
+        try:
+            return coordinate(load_file(path, MAX_FILE), book, log=log)
+        except (OSError, TypeError, ValueError) as exc:
+            raise _Invalid from exc
 
     @staticmethod
     def _inspect(book, synthetic):

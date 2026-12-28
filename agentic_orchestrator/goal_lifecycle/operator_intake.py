@@ -13,9 +13,8 @@ import hmac
 import json
 import os
 import re
-import stat
 
-from ..observation.metrics import _require, load
+from ..observation.metrics import _require, load, load_file
 from .goals import Proposal, _identifier
 
 MAX_FILE = 65536
@@ -62,12 +61,7 @@ class Operator:
 
 def operators(path):
     """Read the operator file. It must be a regular file that others cannot write."""
-    _require(os.path.isabs(path), "expected an absolute path")
-    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with open(handle, "rb") as stream:
-        mode = os.fstat(handle).st_mode
-        _require(stat.S_ISREG(mode) and not mode & 0o022, "unsafe operator file")
-        doc = load(stream.read(MAX_FILE + 1), MAX_FILE)
+    doc = load_file(path, MAX_FILE)
     _require(set(doc) == {"version", "operators"} and type(doc["version"]) is int
              and doc["version"] == 1 and type(doc["operators"]) is list
              and 0 < len(doc["operators"]) <= MAX_OPERATORS, "invalid operator file")

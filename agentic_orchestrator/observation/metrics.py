@@ -2,6 +2,8 @@
 
 from dataclasses import asdict, dataclass, fields
 import json
+import os
+import stat
 
 from ..goal_lifecycle.goals import _identifier
 from .evidence import Evidence, LIMIT, MAX_AGE, _number
@@ -254,6 +256,16 @@ def load(raw, limit):
         raise ValueError("excessive nesting") from exc
     _require(type(doc) is dict, "expected object")
     return doc
+
+
+def load_file(path, limit):
+    """Decode a trusted configuration file. Others must not be able to write to it."""
+    _require(os.path.isabs(path), "expected an absolute path")
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with open(handle, "rb") as stream:
+        mode = os.fstat(handle).st_mode
+        _require(stat.S_ISREG(mode) and not mode & 0o022, "unsafe file")
+        return load(stream.read(limit + 1), limit)
 
 
 def encode(record):

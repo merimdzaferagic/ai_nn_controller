@@ -73,8 +73,13 @@ class ReviewPlanner:
         return self._reviews
 
     def track(self, goal_id, needs, *, observe_at=None):
-        """Follow a goal. observe_at asks for one more review at or after that time."""
+        """Follow a goal. observe_at asks for one more review at or after that time.
+
+        For a goal that is already followed, needs may be None to keep them.
+        """
         _identifier(goal_id)
+        if needs is None and goal_id in self._slots:
+            needs = self._slots[goal_id].needs
         _tuple(needs, Need, LIMIT, 1)
         _require(observe_at is None or (_number(observe_at) and observe_at >= 0),
                  "invalid observation time")
@@ -97,6 +102,19 @@ class ReviewPlanner:
         slot = self._slots.get(goal_id)
         if slot:
             slot.cancelled = True
+
+    def release(self, goal_id):
+        """Make room by forgetting a withdrawn goal. Its ID can never be active again."""
+        if goal_id in self._slots and not (self._open and self._open.goal == goal_id):
+            if self._book.inspect(goal_id).terminal_reason:
+                del self._slots[goal_id]
+
+    def fail(self, review, reason):
+        """Give up the open review without a reply. What it spent stays spent."""
+        _require(self._open is not None and review is self._open, "not the open review")
+        _require(reason in ("timeout", "failed"), "unknown reason")
+        self._open = None
+        return Step(reason, review.goal, review.trigger)
 
     def next(self):
         """Start at most one review, or say why there is none."""

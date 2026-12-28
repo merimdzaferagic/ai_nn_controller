@@ -438,6 +438,36 @@ def test_only_the_preferred_active_goal_is_reviewed():
     assert lab.planner.next().goal == "b"
 
 
+def test_only_a_withdrawn_goal_is_forgotten():
+    lab = Lab(goals=(("a", "x", 1), ("b", "y", 1)), capacity=1)
+    lab.planner.track("a", ONE)
+    lab.planner.release("a")  # still active
+    assert lab.planner.track("b", ONE) == "full"
+    lab.see(10)
+    review = lab.planner.next().review
+    lab.planner.release("a"), lab.planner.release("unknown")
+    assert lab.planner.track("b", ONE) == "full"
+    lab.book.cancel("alice", "a", 1, "stop")
+    lab.planner.release("a")  # its review is still open
+    assert lab.planner.settle(review, "review").reason == "stale"
+    lab.planner.release("a")
+    assert lab.planner.track("b", ONE) == "tracked"
+
+
+def test_a_review_can_be_given_up(opened):
+    for review, reason in ((replace(opened.review), "timeout"), (opened.review, "proposed")):
+        with pytest.raises(ValueError):
+            opened.planner.fail(review, reason)
+    step = opened.planner.fail(opened.review, "timeout")
+    assert (step.reason, step.goal, step.intent) == ("timeout", "a", None)
+    assert opened.planner.next().reason == "idle" and opened.planner.remaining == 31
+    assert opened.planner.track("a", None, observe_at=START) == "tracked"
+    opened.wait(1)
+    assert opened.step() == ("proposed", "deadline")
+    with pytest.raises(ValueError):
+        opened.planner.track("unknown", None)
+
+
 # Policies cannot change the fixed rules
 
 def test_no_policy_can_lift_a_fixed_limit():
