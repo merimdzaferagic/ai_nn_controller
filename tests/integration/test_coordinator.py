@@ -497,6 +497,25 @@ async def test_a_spent_goal_does_not_hold_up_another():
 
 
 @run
+async def test_stopping_as_a_sample_arrives_ends_the_loop():
+    session = Session()
+    received = asyncio.Event()
+    receive = session.collector.intake.receive
+
+    async def notify():
+        sample = await receive()
+        received.set()
+        return sample
+
+    session.collector.intake.receive = notify
+    async with session as s:
+        s.probe.sample(10)
+        # Exit the session on the same turn that receive completes.
+        await received.wait()
+    assert s.task.cancelled() and s.probe.closed
+
+
+@run
 async def test_stopping_during_a_review_ends_everything():
     adviser = held()
     async with Session(adviser, limits=replace(FAST, timeout=60)) as s:

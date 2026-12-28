@@ -164,7 +164,9 @@ class Coordinator:
         intake = self._collector.intake
         while True:
             try:
-                await asyncio.wait_for(intake.receive(), self._limits.pause)
+                # A separate receive task can swallow shutdown on Python 3.11.
+                async with asyncio.timeout(self._limits.pause):
+                    await intake.receive()
             except TimeoutError:
                 pass
             while intake.take():  # one check covers everything that has arrived
