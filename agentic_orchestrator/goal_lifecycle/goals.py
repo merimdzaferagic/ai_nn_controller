@@ -138,6 +138,21 @@ class GoalBook:
         with self._transaction() as now:
             return self._view(record_id, now)
 
+    def snapshots(self) -> tuple[Snapshot, ...]:
+        with self._transaction() as now:
+            return tuple(self._view(key, now) for key in self._records)
+
+    def changes(self) -> int:
+        """Count the accepted requests kept in the history."""
+        with self._transaction():
+            return len(self._retries)
+
+    def accepted(self, retry_ids) -> dict:
+        """Return the goal, or None for a withdrawal, of each of these accepted requests."""
+        with self._transaction():
+            return {retry: self._retries[retry][4] for retry in retry_ids
+                    if retry in self._retries}
+
     def expire(self, record_id: str) -> Snapshot:
         result = self.inspect(record_id)
         if result.terminal_reason != "expired":

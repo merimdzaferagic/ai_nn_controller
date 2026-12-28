@@ -10,6 +10,12 @@ LIMIT = 32
 MAX_AGE = 5
 
 
+def _bounded(limit, maximum=1024):
+    if type(limit) is not int or not 1 <= limit <= maximum:
+        raise ValueError("invalid limit")
+    return limit
+
+
 def _number(value):
     return type(value) in (float, int) and abs(value) < 1e15 and math.isfinite(value)
 
@@ -78,7 +84,8 @@ class ObservedOutcome:
 class Ledger:
     """Trusted setup binds opaque local credentials. No secrets in records."""
 
-    def __init__(self, environment_type, environment_id, clock=time.time):
+    def __init__(self, environment_type, environment_id, clock=time.time, *, limit=LIMIT):
+        self._limit = _bounded(limit)
         _identifier(environment_id)
         _identifier(environment_type)
         if environment_type not in ("physical", "simulated", "twin", "synthetic"):
@@ -124,7 +131,7 @@ class Ledger:
                     or parent.valid_until < evidence.valid_until
                     or parent.correlation_id != evidence.correlation_id):
                 raise ValueError("incompatible parent")
-        if len(self._records) == LIMIT:
+        if len(self._records) == self._limit:
             oldest = next(iter(self._records))
             if self._records[oldest].evidence.observed_at + MAX_AGE > now:
                 raise ValueError("ledger full")

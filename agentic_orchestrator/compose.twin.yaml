@@ -1,0 +1,16 @@
+# Optional. Adds the DUMMY twin and shares only its socket directory with the service.
+services:
+  dummy_twin:
+    build: ./dummy_twin
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - twin_socket:/run/twin
+  agentic_orchestrator:
+    volumes:
+      - twin_socket:/run/twin:ro
+volumes:
+  twin_socket:

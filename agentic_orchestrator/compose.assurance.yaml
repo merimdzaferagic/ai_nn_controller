@@ -1,0 +1,17 @@
+# Optional. Adds the independent shadow reviewer. Only it can read the rules directory.
+services:
+  shadow_assurance:
+    build: ./assurance
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${AGENTIC_ASSURANCE_RULES:?set it to the directory that holds rules.json}:/rules:ro
+      - assurance_socket:/run/assurance
+  agentic_orchestrator:
+    volumes:
+      - assurance_socket:/run/assurance:ro
+volumes:
+  assurance_socket:

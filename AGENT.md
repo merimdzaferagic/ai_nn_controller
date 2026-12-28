@@ -61,6 +61,17 @@ image and never replace command arbitration or admission.
 The [isolated twin](agentic_orchestrator/README.md#optional-isolated-amp1-twin)
 uses a separate network-disabled worker.
 
+The service can also run an optional
+[review loop](agentic_orchestrator/README.md#optional-review-loop) that reads measurements from the
+controller. Operator intake, a language model, notes, decision records and a journal are further
+options. Each is off until its own configuration names it. The
+[shadow example](agentic_orchestrator/SHADOW.md) runs the parts together and sends no command.
+Only the separate [guard](agentic_orchestrator/GUARDED.md) can ask an app to act. It calls one named
+app operation after an operator's approval. Never let the service, a model, a skill or a twin call
+an app or send a command. Read
+[Before you connect real equipment](agentic_orchestrator/GUARDED.md#before-you-connect-real-equipment)
+before you name your own app in the guard's configuration.
+
 Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
 Their earlier import paths at the repository root still work.
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
@@ -108,6 +119,8 @@ The extension rules above still apply.
 │   ├── coordination/, catalogue/  ← Caller-only, outside the service image
 │   ├── assurance/                 ← Independent offline shadow review
 │   ├── dummy_exercise/            ← Offline dummy application, receipts and lifecycle
+│   ├── dummy_twin/, shadow_example/  ← Dummy twin and the complete shadow example
+│   ├── guarded/                   ← Optional guard in its own image; runs one approved action
 │   └── *.py                       ← main.py, plus earlier import paths
 ├── shadow_admission.py, guarded_dummy.py, dummy_reconciliation.py,
 │   dummy_lifecycle.py            ← Earlier import paths only
@@ -768,6 +781,27 @@ revision, including an isolated offline Compose run. Mixed-version shutdown,
 physical deployments, other Redis client versions, Redis network partitions
 and arbitrary plugins remain unverified.
 
+### Upgrading to the observation export and the review loop
+
+Existing nodes, plugins, the register and the message broker need no change and no rebuild. Existing
+apps need no code change. Nothing new runs until you configure it.
+
+1. Rebuild the image of each app, because it contains the controller package. Keep the previous image.
+2. To let the service read measurements, set `AIC_OBSERVATIONS_PER_NODE` on the controller. Without
+   it, `GET /observations` does not exist. The controller's API has no login, so limit who can reach it.
+3. Rebuild the Orchestrator's image and configure only the parts you need. A goal volume from the
+   earlier version works unchanged.
+
+Upgrade the REST reader with the export. A latest view over 1 MiB returns HTTP 413 and
+the new reader switches to separate node cursors. Guard clients must resolve and inspect
+the target before approval (see [the guard guide](agentic_orchestrator/GUARDED.md)).
+Upgrading cancels unbound pending approvals and preserves replay history.
+
+To roll back, unset the variable or restore the previous app image. Stop the Orchestrator and restore
+its previous image. The goal volume still works. The journal and the guard's ledger have their own
+volumes, and the earlier version does not read them. Keep the ledger if you may use the guard again,
+because it records what was already sent.
+
 ### Step 1 — Create the directory
 
 ```
@@ -943,6 +977,7 @@ automatically for each `@aic_app`-decorated class:
 | GET | `/apps/{AppName}/commands` | List recent command receipts (`status`, `limit` filters) |
 | GET | `/apps/{AppName}/commands/{receipt_id}` | Get one command receipt (ACK / NACK / timeout state) |
 | GET | `/metrics` | Read process-local metrics; filter by name, app, or plugin |
+| GET | `/observations` | Measurements with times and IDs, without affecting apps; only when `AIC_OBSERVATIONS_PER_NODE` is set |
 
 ### MCP Tools (served on port 8000/mcp)
 

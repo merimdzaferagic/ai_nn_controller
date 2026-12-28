@@ -1,0 +1,7 @@
+# Optional. Keeps the outcome journal in its own volume, apart from the goals.
+services:
+  agentic_orchestrator:
+    volumes:
+      - journal:/journal
+volumes:
+  journal:

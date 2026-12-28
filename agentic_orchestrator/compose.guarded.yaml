@@ -1,0 +1,21 @@
+# Optional. Adds the action guard. It has no network, so it can reach no controller until
+# you join it to one in a file of your own. Create its ledger once with "init /ledger".
+services:
+  action_guard:
+    build: ./guarded
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${AGENTIC_GUARD_CONFIG:?set it to the directory that holds guard.json}:/guard:ro
+      - guard_ledger:/ledger
+      - action_socket:/run/actions:ro
+      - assurance_socket:/run/assurance:ro
+  agentic_orchestrator:
+    volumes:
+      - action_socket:/run/actions
+volumes:
+  guard_ledger:
+  action_socket:

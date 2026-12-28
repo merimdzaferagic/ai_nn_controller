@@ -26,6 +26,7 @@ from .jobs import AppJobRunner
 from .managers.AicManager import AicManager
 from .mcp.tool_generator import MCPToolGenerator
 from .observability import structured_log
+from .observations import ObservationStore, observations_per_node
 from .plugin_framework import PluginManager, load_plugin_entrypoints, validate_app_plugins
 from .plugins import CapabilityMetadata, PluginRegistry, load_app_entrypoints
 from .protocol import MessageEnvelope, decode_message, encode_message
@@ -34,6 +35,9 @@ from .safety import SafetyPolicyEngine
 
 
 class AicController:
+    # Set at startup when the optional observation export is on.
+    observations = None
+
     # Serialize startup with shutdown, including the API background startup.
     @property
     def _startup_lock(self):
@@ -64,6 +68,7 @@ class AicController:
             int(os.getenv("AIC_MAX_COMMAND_RECEIPTS", "1000")),
             int(os.getenv("AIC_COMMAND_RECEIPT_TTL_SECONDS", "3600")),
         )
+        observations_per_node()  # refuse an invalid setting before connecting to anything
         self.stop_event = threading.Event()
         self.policy_engine = SafetyPolicyEngine()
         self.arbitrator = CommandArbitrator(strategy=os.getenv("AIC_ARBITRATION_STRATEGY", "last_write_wins"))
@@ -211,6 +216,9 @@ class AicController:
                         queue.append(body)
                         if correlation_id:
                             structured_log("measurement_ingress", topic=read_topic, app=aic_app_name, correlation_id=correlation_id)
+                # Last, so that a failure here cannot keep a message from an app.
+                if self.observations is not None:
+                    self.observations.record(read_topic, payload)
             except zmq.Again:
                 continue  # RCVTIMEO expired — re-check stop_event
             except Exception as e:
@@ -632,6 +640,9 @@ class AicController:
                 return
             self.__aic_app_setup()
             self.__set_topics()
+            retained = observations_per_node()
+            if retained:
+                self.observations = ObservationStore(self.aic_apps, retained)
             self._start_worker(self.read_message)
             self._start_worker(self._monitor_command_receipts)
             if self.command_result_subscriber is not None:

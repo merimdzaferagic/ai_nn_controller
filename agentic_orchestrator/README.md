@@ -2,8 +2,9 @@
 
 The [optional service](../README.md#optional-agentic-orchestrator) starts by default
 with no assignments, listeners or background work. Its health check tests only
-PID 1. The image includes `goals.py` for direct use in Python. The lifecycle
-shell never accepts goals over the network, CLI or environment.
+PID 1. The image includes `goals.py` for direct use in Python. The service accepts
+goals only through the optional [operator intake](#optional-operator-intake), and never
+over the network.
 
 Run this example from the repository root with Python 3.11 and the standard library.
 
@@ -269,6 +270,295 @@ raw measurement taken after the ACK, with matching resource and explicit
 correlation, both still valid. It returns a separate observed gain or None.
 This establishes neither causation nor success. The fixture has no command
 path and never infers a correlation from timing.
+
+### Metric observations
+
+`observation.metrics` describes any declared metric, not only gain. These types
+are for direct use in Python. The service does not load or configure a source.
+
+A `Source` declares everything one source may report: its producer, environment,
+metrics and resources. A `Metric` has a key, a type (`number`, `integer`, `boolean`
+or `state`), a unit, optional bounds, allowed label values and a maximum age. A
+`MetricObservation` carries one value with its own ID and three times. `measured_at`
+comes from the source, `received_at` from this process, and the sample is valid until
+just before `valid_until`. `receipt_id` can name a related command receipt. It is
+separate from the observation ID and does not show that a command had an effect.
+
+`NoSample` says why there is no value. `unavailable` means the source could not be
+read, `unknown` that it answered without a usable sample, and `stale` that its latest
+sample is no longer valid. It has no value field and cannot be stored as evidence.
+
+A `MetricLedger` holds observations for one environment. It refuses samples that do
+not match the declaration, lack a measurement time, lie in the future, have expired or
+repeat an ID. Set `trusted_time=False` for a source that supplies no measurement times.
+Such a source cannot be bound, because time of receipt is not time of measurement.
+Derived samples name earlier samples from the same source and resource and cannot
+outlive them. A ledger holds 256 records by default, 1024 at most, from up to 32
+sources, and only expired records make room for new ones.
+
+`encode` and `decode` use canonical JSON marked `metric-observation/1`. Version 1
+`Evidence` is unchanged. `from_evidence` and `to_evidence` convert only an
+unlabelled gain in dB, and refuse receipts and every other metric.
+
+`ObservationSource` is the interface for adapters: `discover`, `read`, `health` and
+`close`. A source that can follow new samples also offers `subscribe`. None of them can write.
+`SourceRegistry` builds sources from JSON and accepts only type names registered in
+reviewed code. Without configuration it returns no sources.
+
+```python
+import asyncio
+import json
+from agentic_orchestrator.observation.metric_ledger import MetricLedger
+from agentic_orchestrator.observation.sources import Selection, SourceRegistry
+
+config = json.dumps({"version": 1, "sources": [{
+    "type": "fixture",
+    "source": {"source_id": "probe", "producer": "dummy", "environment_type": "synthetic",
+               "environment_id": "lab", "trusted_time": True,
+               "metrics": [{"key": "rx.power", "type": "number", "unit": "dBm"}],
+               "resources": [{"node": "3", "resource": "node:3"}]},
+    "options": {"values": [{"metric": "rx.power", "node": "3", "value": -17.5}]}}]})
+source, = SourceRegistry().configure(config)
+ledger = MetricLedger("synthetic", "lab")
+sample, = asyncio.run(source.read(Selection()))
+ledger.append(ledger.bind(source.source), sample)
+assert ledger.current(sample.observation_id).value == -17.5
+```
+
+#### Reading from the controller's REST API
+
+`observation.rest` reads the controller's optional `GET /observations` export, which is
+on when the controller has `AIC_OBSERVATIONS_PER_NODE` set. The service does not load it.
+Reviewed code names the allowed controllers and any token providers. Configuration can
+only choose among them, and has no option for a path, method or header.
+
+```python
+from agentic_orchestrator.observation.rest import rest_sources
+from agentic_orchestrator.observation.sources import SourceRegistry
+
+registry = SourceRegistry({"rest": rest_sources(["http://aic_server:8000"])})
+```
+
+```json
+{"type": "rest",
+ "source": {"source_id": "controller", "producer": "dummy", "environment_type": "synthetic",
+            "environment_id": "lab", "trusted_time": true,
+            "metrics": [{"key": "target_gain", "type": "number", "unit": "dB"}],
+            "resources": [{"node": "3", "resource": "node:3", "app": "NetworkApp1"}]},
+ "options": {"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"},
+             "sampled_on_send": true}}
+```
+
+`fields` maps each declared metric to the controller's name for it. `timeout` limits a
+whole read (default 5 seconds, at most 30). A resource's `app` limits the read to what
+that app declares.
+
+- **Time:** the controller knows when a node sent a message, not when it measured. A node
+  may send a cached reading again in a fresh message. So values are reported as
+  `unqualified` unless you choose one of these:
+  - `"time"` and `"identity"` name two measurements in which the node itself reports when
+    it acquired the sample (Unix seconds) and a unique sample ID. The app must also
+    declare both. A repeated reading keeps its original time and ID.
+  - `"sampled_on_send": true` states that these nodes measure anew for every message, as
+    the example nodes do. Never set it for a node that repeats cached readings.
+
+  Either way the declaration must also set `trusted_time`, or every value is reported as
+  `untrusted-time`. The time of the poll is never used.
+- **Identity:** one sample gets the same `observation_id` on every poll, so a ledger
+  accepts it once. The ID rests on what the sender claims.
+- **Absence:** old, future, unidentified, undeclared or malformed data becomes a
+  `NoSample` with a reason. An answer outside the expected format is refused whole.
+- **Older controllers:** `"legacy": true` also reads `/apps/{app}/measurements` when the
+  export is missing. Its values have no time or ID, so they are only reported as
+  `unqualified`, never as observations.
+- **Limits:** one read at a time, one retry after a lost connection, 1 MiB per answer, no
+  redirects, proxies or compression. A token is sent only over HTTPS or loopback.
+
+On HTTP 413 the reader retries only the selected nodes, one GET per node within the same
+deadline. Following then uses one cursor per node and asks for one entry per node at a time.
+The views are independent in time. A single node that still exceeds the limit is unavailable.
+If your controller predates this limit, upgrade it before enabling large exports.
+
+#### Following the export
+
+`read` returns the latest sample per series. `subscribe` on the same source returns
+every sample the controller still keeps, once and in order:
+
+```python
+async def follow(source, handle):
+    async for record in source.subscribe(Selection()):
+        handle(record)
+```
+
+It polls the export by sequence number, every `interval` seconds (default 1, from 0.1 to
+60). The next page is requested only when the caller asks for more, so a slow caller
+holds at most one page in memory. A record may also be a `NoSample`, reported when the
+condition begins:
+
+- `gap`: the controller discarded messages before they were read. Raise
+  `AIC_OBSERVATIONS_PER_NODE` or read faster.
+- `restart`: the controller restarted. Its history begins again, and samples from before
+  that may be missing.
+- `connection`, `timeout` and other `unavailable` reasons: following resumes at the same
+  position when the controller answers again.
+- `expired`: the node has gone quiet, or a sample arrived too late.
+
+A sample that a node sends twice keeps its `observation_id`, so a ledger refuses the
+second. A message lost before it reached the controller cannot be detected. A `read` on
+the same source while the stream is polling can answer `busy`.
+
+**Subscribing to the message broker is not supported.** The broker carries commands and
+telemetry on the same channels, and its messages would bypass the controller's checks
+and app scopes. No source type for it exists, and a `tcp://` origin is refused.
+
+#### Reading through the controller's MCP tools
+
+`observation.mcp_source` reads the same controller through its generated
+`{app}_get_measurements` tools. Use the REST source where you can. The MCP tool returns
+only the newest value still waiting for a running app, without a time or an ID, so the
+values are reported as `unqualified`, and `sampled_on_send` is not offered. The service does not load this source either, and
+the synthetic fixture's `observation.mcp` is separate and unchanged.
+
+```python
+from agentic_orchestrator.observation.mcp_source import mcp_sources
+from agentic_orchestrator.observation.sources import SourceRegistry
+
+registry = SourceRegistry({"mcp": mcp_sources(["http://aic_server:8000"])})
+```
+
+The declaration is the same as for REST, with `"type": "mcp"`. Every resource needs an
+`app`. If a node reports its own sample time (Unix seconds) and a unique sample ID as
+measurements, name both fields in the options, and set `trusted_time` to accept the time:
+
+```json
+{"origin": "http://aic_server:8000", "fields": {"target_gain": "amp1_target_gain"},
+ "time": "measured_at", "identity": "sample_id"}
+```
+
+- **One tool:** the tool name comes from the declared app, and each call names one
+  declared node. No other tool and no convenience route is called.
+- **Changed tools:** the server's name, version and protocol and the tool's input schema
+  must be exactly what this controller generates. Otherwise no tool is called.
+- **Untrusted text:** descriptions are never read, shown or stored. Finding a tool grants
+  no permission.
+- **Server identity:** the reported server name proves nothing. Use HTTPS and a token
+  where that matters.
+- **Transport:** this is the controller's own JSON-RPC POST dialect, not standard MCP.
+
+#### From samples to evidence for a goal
+
+`observation.collector.Collector` joins sources, the intake and a `MetricLedger` for one
+environment. The service does not load it.
+
+```python
+from agentic_orchestrator.observation.collector import Collector, Need
+
+async def review(sources, book, goal_id):
+    collector = Collector("synthetic", "lab", sources)
+    await collector.refresh()
+    return collector.evidence(book, goal_id, (Need("target_gain"),))
+```
+
+`refresh` reads every source once, four at a time. `follow` follows the sources that offer
+`subscribe`. Every report can be displayed through `shown`. A sample is evidence only while
+all of this holds:
+
+- its source supplies the measurement time, and the sample conforms to the declaration;
+- it is raw, still valid, and the newest of its series;
+- it was measured after the collector was created or last resynchronized;
+- its source has not since reported an absence, and nothing revoked it.
+
+`evidence` returns the IDs of such samples for an active, preferred goal, limited to the
+goal's own resource and `freshness_seconds`. If a need has none, `sufficient` is false and
+`missing` says why. References never grant permission to act. Check them again with
+`current` before use.
+
+- **Repeats and conflicts:** the same sample counts once and keeps its age. If different
+  samples claim one ID or one moment, none counts until a newer one arrives. If two
+  sources disagree, name one in `Need`.
+- **Failures:** a source that fails or times out loses its evidence, and the others
+  continue. `health` counts what became of each source's reports.
+- **Revocation:** `revoke` withdraws one source's evidence for a resource until `resync`.
+  More critical events than the intake holds withhold everything until then.
+- **Twins:** each environment needs its own collector. A twin's samples can be displayed
+  but are never evidence for a goal.
+- **Limits:** 256 samples (`records`), 32 waiting series (`pending`), four reads
+  (`reads`) and 10 seconds per read (`timeout`) by default. `Intake` and the version 1
+  `Ledger` keep their default of 32 and accept a `limit` up to 1024. Version 1 evidence
+  still expires after five seconds.
+
+## Optional operator intake
+
+Operators can manage goals through a local socket inside the container. It is off by
+default and opens no port. Each operator needs a random token of at least 32 characters:
+
+```sh
+python -c 'import secrets; print(secrets.token_urlsafe(32))' > alice.token
+chmod 600 alice.token
+tr -d '\n' < alice.token | sha256sum
+```
+
+List the operators by name (at most 32 characters, no colon) and token hash, with the exact resources they may set goals for:
+
+```json
+{"version": 1, "operators": [
+  {"name": "alice", "token_sha256": "<the 64 characters from sha256sum>",
+   "scopes": [{"environment": "lab", "resource": "node:3"}]}]}
+```
+
+The file must be readable by user 10001 and not writable by its group or others. Mount it
+read-only and name it in `AGENTIC_GOAL_INTAKE`:
+
+```yaml
+services:
+  agentic_orchestrator:
+    environment:
+      AGENTIC_GOAL_INTAKE: /operators.json
+    volumes:
+      - ./operators.json:/operators.json:ro
+```
+
+The client reads the token from the first line of standard input and the request from the
+rest:
+
+```sh
+cat alice.token - <<'JSON' | docker exec -i <container> python -I -S \
+  /agentic_orchestrator/goal_lifecycle/goal_client.py
+{"action": "draft", "goal": "goal-1", "request_id": "r1", "environment": "lab",
+ "resource": "node:3", "text": "Keep the gain steady", "constraints": ["Hold"],
+ "priority": 10, "budget": 3, "freshness_seconds": 60,
+ "expires_at": "2030-01-01T00:00:00+00:00"}
+JSON
+```
+
+| Action | Fields besides `action`, `goal` and `request_id` |
+|---|---|
+| `draft` | `environment`, `resource`, `text`, `constraints`, `priority`, `budget`, `freshness_seconds`, `expires_at` |
+| `propose` | the same, with your own `policy_version`, `correlation_id` and `lineage_id` |
+| `revise` | `revision` and everything in `draft` except `environment` and `resource` |
+| `activate`, `cancel`, `revoke` | `revision` |
+| `show` | none, and no `request_id` |
+| `list` | only `action` |
+
+- **Identity:** the operator comes only from the token. A request with an owner, source or
+  any other extra field is refused. Operators see and change only their own goals.
+- **Drafts:** text is stored as the objective and never interpreted. A missing field is
+  refused, not guessed. Every goal starts as a draft and needs a separate `activate`.
+  A goal grants no permission to act.
+- **Repeats:** the same `request_id` with the same content returns the goal as it is now.
+  With other content or another action it is refused.
+- **Restart:** with file storage, withdrawn and expired goals stay so. The service does not
+  start if a stored live goal has no operator with that scope. Cancel an operator's goals
+  before removing the entry. Changes to the file apply after a restart.
+- **Limits:** 16 KiB per request, five seconds to send it, four connections, and 32 live
+  goals per operator. A wrong token is answered after one second. The book keeps every
+  accepted change and takes 1000 from all operators together. After that it only accepts
+  `cancel` and `revoke`. Withdraw the goals and start with an empty storage directory.
+- **Log:** each request writes one line with operator, action, goal, revision and result.
+  Tokens and goal text are never logged.
+
+Anyone who may run `docker exec` controls the container. Tokens tell operators apart but
+do not protect against the host's administrator.
 
 ## Optional exact retrieval
 
@@ -1009,6 +1299,467 @@ and must not reconstruct them. Escalate instead. There is no process
 recovery, authentication or exactly-once guarantee, and Python code with
 owner access can bypass these rules. This is not an operational stop control.
 
+## Choosing the next review
+
+`reasoning.planner.ReviewPlanner` decides which goal to review next, from the qualified
+evidence of a [collector](#from-samples-to-evidence-for-a-goal). It works with any
+declared metric. The synthetic scheduler above stays as it is. The service does not
+load the planner.
+
+```python
+from datetime import datetime, timedelta, timezone
+from agentic_orchestrator.goal_lifecycle.goals import GoalBook, Proposal
+from agentic_orchestrator.observation.collector import Collector, Need
+from agentic_orchestrator.reasoning.planner import ReviewPlanner
+from agentic_orchestrator.reasoning.policies import Registry
+
+now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+book = GoalBook(lambda: now, {"alice": ("operator", {("lab", "x")})})
+book.create("alice", Proposal(
+    "g", "alice", "operator", "lab", "x", "Review gain", (), 10, 3, 5,
+    now, now + timedelta(minutes=1), "v1", "c", "l", "active"), "create")
+policies = Registry().build({
+    "version": 1,
+    "trigger": {"name": "change", "options": {"metrics": {"gain": {"low": 1, "high": 3}}}},
+    "budget": {"name": "reserve", "options": {"reviews": 5, "priority": 50}}})
+collector = Collector("synthetic", "lab", (), now.timestamp)  # no source yet
+planner = ReviewPlanner(book, collector, now.timestamp, policies)
+planner.track("g", (Need("gain"),))
+step = planner.next()
+assert (step.reason, step.missing) == ("observe", (("gain", "undeclared"),))
+```
+
+Call `next()` when something may have changed. If it returns a `review`, reason about its
+readings and pass the reply, `review` or `observe`, to `settle()`. Only the reason
+`proposed` carries an intent. The other reasons say why there is none, and `observe`
+names the metrics that are missing. Nothing runs by itself or sends a command.
+
+| Policy | Names (default first) | Options |
+|---|---|---|
+| `sufficiency` | `every-need` | `max_age` in seconds by metric |
+| | `at-least` | `count`, `required` metrics, `max_age` |
+| `trigger` | `change` | `low`, `high`, `debounce`, `metrics` with own `low` and `high`, `tolerant` |
+| | `period` | `every`, `debounce` |
+| `priority` | `highest-priority`, `longest-waiting` | none |
+| `budget` | `goal-budget` | none |
+| | `reserve` | the last `reviews` go only to goals of at least this `priority` |
+
+- **Defaults:** they decide like the synthetic scheduler: 0.5 to rearm, 1 to trigger, 250 ms
+  between reviews, highest priority first. One thing differs: a time requested with
+  `observe_at` stays open when the goal is revised.
+- **Triggers:** a new goal revision and a due `observe_at` always trigger. A number is
+  compared with the first one reviewed. Any change of a state or boolean triggers.
+- **Newer readings:** a reply is refused as `superseded` when any reading changed in the
+  meantime. With `tolerant`, a change of at most `low` is accepted. Use it when replies take
+  longer than the time between samples.
+- **Fixed rules:** no policy can review a goal that is not the preferred active one, use
+  evidence the collector does not hold, exceed the goal's budget or the session's
+  `reviews`, open two reviews at once, or accept a reply for a cancelled, revised or
+  expired goal. A policy that fails or returns something invalid stops the review.
+- **Your own policy:** subclass an interface in `reasoning.policies` and call
+  `Registry.register(role, name, class)` in trusted code. A configuration can only name
+  registered classes. It cannot import or run anything.
+
+## Optional review loop
+
+The service can watch sources and have due goals reviewed by itself. The loop is off by
+default and only observes. It needs the [operator intake](#optional-operator-intake),
+because it reviews only goals that an operator activated.
+
+Name a configuration file in `AGENTIC_COORDINATOR`. Like the operator file, it must be
+readable by user 10001 and not writable by its group or others. This one reads one value of
+node 3 from a controller that has its [observation export](#reading-from-the-controllers-rest-api) on:
+
+```json
+{"version": 1,
+ "environment": {"type": "synthetic", "id": "lab"},
+ "sources": [{
+   "type": "rest",
+   "source": {
+     "source_id": "controller", "producer": "dummy",
+     "environment_type": "synthetic", "environment_id": "lab", "trusted_time": true,
+     "metrics": [{"key": "gain", "type": "number", "unit": "dB", "max_age": 15}],
+     "resources": [{"node": "3", "resource": "node:3", "app": "NetworkApp1"}]},
+   "options": {"origin": "http://aic_server:8000", "fields": {"gain": "amp1_target_gain"},
+               "sampled_on_send": true}}],
+ "needs": [{"resource": "node:3", "metrics": ["gain"]}],
+ "policies": {"trigger": {"name": "change", "options": {"low": 1, "high": 3}}},
+ "adviser": "deterministic"}
+```
+
+The container has no network by default. To let it read a controller, join it to that
+network in your own compose file with `network_mode: !reset null` and `networks`. It opens
+no port there and sends the controller only reads.
+
+- **Work:** a new sample wakes the loop, and otherwise it looks once every `pause`. It
+  follows every active goal on a resource in `needs`, asks the
+  [review policies](#choosing-the-next-review) and has one goal reviewed at a time.
+- **Advisers:** `deterministic` answers `observe` when evidence is missing and `review`
+  otherwise. `mock` always answers `review`. Both run locally. A reply counts only if the
+  goal, its revision and its evidence still stand.
+- **Results:** each one is a log line marked `"audit": "review"`, without the goal's text.
+  With `AGENTIC_INSPECTION=true` the snapshot also has a `reviews` field with the state of
+  the loop and its sources and the latest results. It says nothing about whether a goal is
+  met.
+- **Failures:** a failed, late or outdated review is tried again up to `retries` times. A
+  source is read at its interval, whatever happened before. A source listed in `follow` is
+  followed instead, and is given up after ending `retries` times without a new sample.
+  Withdrawn evidence comes back only with a sample that is still valid. Nothing undoes a
+  revocation.
+- **Limits:** set them in `limits`. Seconds: `pause` 1, `gap` 0.1 between two checks, `poll`
+  1, `timeout` 1 per reply, `retry` 2. Counts: `retries` 3, `results` 64, `reviews` 1024 in
+  one session. It follows at most 32 goals.
+- **Lifetimes:** a metric's `max_age` and the goal's freshness must be longer than the time
+  between two samples of the node. Otherwise the evidence lapses before each new one.
+- **Restart:** the loop reads everything anew. Goals and withdrawals come from the goal
+  store. What a goal has spent of its budget is counted from zero again.
+- **Not available here:** controllers that need a token. Pass your own source registry to
+  `runtime.coordinator.configure` for those.
+
+## Structured reasoning
+
+By default a reasoning step is a function that answers `review` or `observe`. A step can
+instead exchange structured messages, defined in `reasoning/contract.py` and the same for
+every provider. The two built-in providers, `deterministic` and `mock`, are local rules. A
+[language model](#optional-language-model) can be added.
+
+To use it in the [review loop](#optional-review-loop), replace `adviser` with `reasoning`:
+
+```json
+{"provider": {"name": "deterministic"},
+ "fallback": {"name": "mock"},
+ "timeout": 0.4,
+ "allowance": {"input_tokens": 4096, "output_tokens": 1024, "cost_micros": 10000, "effort": "low"},
+ "budget": {"symbolic": 1024, "input_tokens": 0, "output_tokens": 0, "cost_micros": 0},
+ "history": false}
+```
+
+Only `provider` is required, and the other values above except `fallback` are the defaults.
+`timeout` counts for each provider. Together they must be shorter than the loop's own
+`timeout`.
+
+- **Request:** the goal's ID, revision, resource, text and constraints, the current readings
+  with their IDs, what is missing, a deadline and the allowance. It names no owner or
+  operator.
+- **Response:** a decision with the IDs of the readings it relies on, a rationale and an
+  uncertainty from 0 to 1. It may ask for observations of metrics that the goal needs. The
+  decisions are `review`, `observe`, `draft` and `abstain`. A draft is wording for a possible
+  goal on the same resource. Nothing stores it. An operator must enter it.
+- **Checks:** a response with an unknown, missing or repeated field is refused, as is one that
+  cites a reading the request did not contain. The goal, its revision, the evidence and the
+  history are checked before the question and after the answer. Neither message has a field
+  for a command, tool or permission.
+- **Fallback:** it is asked when the first provider fails, is late, exceeds a limit or
+  answers wrongly. It is not asked when the goal or its evidence has changed, or after
+  `abstain`.
+- **Spending:** local rules cost symbolic units: one for each reading and reference, and one
+  for the reply. A provider with `measured = True` must report tokens and cost in millionths
+  of its currency. Its whole allowance is charged first and then replaced by what it reports.
+  Without a report the whole charge stays. The two budgets are never mixed, and the real one
+  is zero by default, so no such provider is called.
+- **History:** `true` adds references from the [exact retrieval](#optional-exact-retrieval)
+  for this goal. They count as history, never as evidence. They live at most five seconds,
+  and a change during the question voids the answer.
+- **Display:** results have an `advice` field with the outcome for each provider. The
+  rationale and draft appear only in the local inspection, not in the log. They are the
+  provider's words, not facts.
+
+Reviewed code adds a provider by subclassing `Provider` and registering a factory with
+`ProviderRegistry.register`. Pass the registry to `runtime.coordinator.configure`. A
+configuration can only choose among registered names. To use a session with the earlier
+[scheduler](#synthetic-shadow-scheduler), pass `Reasoner.adapter` as its adapter. It gives
+no advice for `draft` and `abstain`, which that interface cannot express.
+
+## Optional language model
+
+A provider can ask a language model through the Chat Completions format, which hosted
+services and local servers such as vLLM and Ollama offer. It is off by default and needs no
+extra package. It has been tested only against a local stub, not with a real model.
+
+1. Name the allowed endpoints in a file, and that file in `AGENTIC_MODEL_PROVIDERS`:
+
+   ```json
+   {"version": 1, "providers": [{
+     "name": "local", "type": "chat-completions",
+     "origin": "http://localhost:11434", "path": "/v1/chat/completions", "model": "my-model",
+     "goal_text": true, "prices": {"input": 0, "output": 0}}]}
+   ```
+
+2. Choose it by name in `reasoning`, and give it a budget. The real one is zero by default,
+   so without this nothing is sent. Raise the loop's `limits.timeout` too, which must be
+   longer than all provider timeouts together:
+
+   ```json
+   {"provider": {"name": "local"}, "fallback": {"name": "deterministic"}, "timeout": 20,
+    "allowance": {"input_tokens": 8192, "output_tokens": 1024, "cost_micros": 0},
+    "budget": {"input_tokens": 1000000, "output_tokens": 100000}}
+   ```
+
+3. Give the container a route to that endpoint and nothing else. It has no network by
+   default, and inside it `localhost` is the container itself.
+
+- **What leaves:** the readings with their metric names, units, labels and ages, what is
+  missing, any history references, and the trigger. With `goal_text` also the goal's
+  objective and constraints. Never the owner, operator, environment, resource or real IDs.
+  You must set `goal_text` yourself. Labels are sent as they are.
+- **Destinations:** only the listed origins. Redirects and proxies are not followed. A
+  fallback must be named too, so nothing is sent to another service on failure.
+- **Credential:** add `"credential": "/run/secrets/model-key"`, an absolute path to a file
+  that others cannot write to. It is read for every request, so a key can be replaced. It
+  needs HTTPS or a loopback address and never appears in a log or in the inspection. A key
+  inside the configuration is refused.
+- **Prices:** per million tokens, in one currency. Before sending, the adapter assumes one
+  token for each byte of the request and the full output, and refuses if that exceeds the
+  allowance. Then it counts the tokens that the service reports. Without a report the whole
+  allowance is charged. A request that was never sent, or that the service refused, is free.
+- **Reply:** text from the model is data. It must be one JSON object with exactly the
+  expected fields, cite only readings it was given, and pass every check above. A tool call,
+  a refusal to answer or a cut-off reply counts as no answer. The model is offered no tools.
+- **Retries:** `retries` (1, at most 3) covers status 429 and temporary server errors, and
+  waits up to 10 seconds if the service asks for it. A lost connection is not repeated,
+  because the model may already have run. All of it must fit in `timeout`.
+- **Options:** `output` is `json_schema` by default. Use `json_object` or `text` for a server
+  without schemas. `effort: true` sends the allowance's effort as `reasoning_effort`.
+  `concurrency` is 1, at most 8.
+
+Instructions hidden in a goal's text can still mislead a model. The checks limit the harm to
+a poor recommendation, which an operator reads and which changes nothing by itself.
+
+To remove it, choose another provider and unset `AGENTIC_MODEL_PROVIDERS`.
+
+## Optional notes from skills and twins
+
+The [review loop](#optional-review-loop) can ask consultants for notes beside a finished
+review. This is off by default. A note is advice for a person. It never becomes evidence,
+never changes the review or goal, is not passed to a reasoning provider, and always says
+`"authorized": false`.
+
+Results get a `notes` field with a name, kind and reason. `noted` means that `details` are
+present. They appear only in the local inspection, and the log has the rest. A consultant
+that fails or is late affects no other and no review. All are asked together, within
+`limits.consult` seconds (0.5). Notes are dropped as `stale` if the goal or a reading has
+changed meanwhile.
+
+### Simulation twins
+
+A twin is a separate process, usually its own container without a network. It shares only a
+Unix socket with the service. It gets input numbers, evidence IDs and its own labels, and
+returns numbers. It has no route to a node, the controller or the goals.
+
+Name twins under `twins` in the coordinator file. This profile fits the **DUMMY** twin in
+[dummy_twin](dummy_twin/server.py), which doubles a number and models nothing:
+
+```json
+[{"name": "sim", "type": "socket", "options": {"path": "/run/twin/twin.sock"},
+  "profile": {
+    "twin": "dummy-twin", "version": "1.0.0", "simulation": "dummy-simulation",
+    "environment_type": "synthetic", "environment_id": "lab", "resources": ["node:3"],
+    "fidelity": "toy", "calibration": "dummy-calibration-1",
+    "calibrated_at": 0, "expires_at": 4102444800,
+    "limitations": "DUMMY. Models nothing real.",
+    "inputs": {"gain": {"unit": "dB", "low": 0, "high": 50}},
+    "outputs": {"score": {"unit": "points", "low": 0, "high": 100, "uncertainty": 1}},
+    "cases": [{"inputs": {"gain": 3}, "outputs": {"score": 6}, "tolerance": 0.5}]}}]
+```
+
+Add the DUMMY twin to the service with its compose file:
+
+```sh
+docker compose -f agentic_orchestrator/compose.yaml \
+  -f agentic_orchestrator/compose.twin.yaml up --build -d
+```
+
+- **Scope:** the profile is trusted configuration. It names the environment and resources
+  that the twin models, its units and ranges, and how long its calibration holds. Outside
+  these the twin is not asked. `simulation` is the twin's own environment and must differ
+  from the one it models. State the `limitations`, which every note repeats.
+- **Reference cases:** write their expected outputs independently of the twin. It must
+  reproduce all of them in every reply, so a changed or restarted twin is checked again.
+- **Fidelity:** `toy`, `reduced` or `detailed`. It says how much is modelled, not how right
+  the result is. The twin must report the same label, version and calibration.
+- **Reasons for no note:** `missing-input`, `ambiguous-input`, `out-of-scope`,
+  `out-of-range`, `expired-calibration`, `unavailable`, `timeout`, `malformed`, `mismatch`,
+  `declined`, `failed-reference` and `too-uncertain`.
+- **Trust:** labels and IDs match a reply to its question. They do not authenticate the
+  twin. Whoever can write to the socket directory can answer.
+- **Your own twin:** serve one JSON line per connection as `dummy_twin/server.py` does, or
+  register a reviewed `Twin` class with `simulations`. `"type": "mock"` needs no process and
+  knows only the reference cases.
+
+The earlier [Amp1 twin](#optional-isolated-amp1-twin) and its fixed qualification are
+unchanged and separate.
+
+### Skills
+
+A listed [skill package](#markdown-skill-packages) with a registered handler can add a note
+too. This needs trusted Python code, because handlers and approvals do. The catalogue is
+therefore still not in the service image and no configuration file can enable it.
+
+```python
+from agentic_orchestrator.catalogue.consultant import SkillConsultant
+from agentic_orchestrator.runtime.coordinator import configure
+
+skill = SkillConsultant(book, "my-skill", "1.0.0", "lab/node:3",
+                        metric="gain", provenance="my-source")
+loop = configure(document, goals, consultants={"skill": skill})
+```
+
+Here `book` is your configured catalogue, `document` the decoded coordinator file and
+`goals` a GoalBook. The catalogue checks the file, digest, scope, handler and reference
+cases on every call. The note says whether the package is approved and does not repeat its
+text. Only an unlabelled whole `gain` in dB without an `app` and valid for at most five
+seconds can be converted. Anything else gives `unsuitable-evidence` or `refused`.
+
+To remove either, delete `twins` or stop passing `consultants`. Nothing is stored.
+
+## Optional decision records
+
+The [review loop](#optional-review-loop) can write a decision record for each finished
+review and have it judged by a separate reviewer with its own rules. This is off by
+default. The verdict is `admit`, `deny` or `abstain`, and always has `"authorized": false`.
+`admit` means only that these rules found no objection. No verdict sends, starts or
+allows anything.
+
+The [reviewer](assurance/shadow_review.py) is its own process and usually its own container
+without a network. It shares no code with the service and has its own clock. The service
+cannot read its rules file:
+
+```json
+{"version": 1, "rules": [{
+  "policy": "operator-draft-1", "revision": "r1",
+  "environment_type": "synthetic", "environment_id": "lab", "resources": ["node:3"],
+  "decisions": ["review", "draft"], "expires_at": 4102444800,
+  "limits": [{"metric": "gain", "unit": "dB", "low": 0, "high": 50, "max_age": 5}]}]}
+```
+
+A rule applies to goals with the same policy version. The operator intake gives its goals
+`operator-draft-1`. Every metric in `limits` must have a current reading within its range.
+
+Save this as `rules.json` in a directory of its own that user 10001 can read. Add
+`"assurance": {"type": "socket", "options": {"path": "/run/assurance/assurance.sock"}}`
+to the coordinator file. Then start both with the compose file:
+
+```sh
+AGENTIC_ASSURANCE_RULES=/path/to/rules-directory docker compose \
+  -f agentic_orchestrator/compose.yaml \
+  -f agentic_orchestrator/compose.assurance.yaml up --build -d
+```
+
+Results and the log get a `decision` field with the verdict, a reason, the rule revision,
+the digest of the rules file, and the `candidate`. The candidate holds the decision, goal
+revision, scope, times and SHA-256 digests of the goal, each reading and any suggested
+wording. Its ID is the digest of all of these. It contains no goal text.
+
+- **Independence:** the service reads the goal and readings from its stores again, not from
+  the planner. The reviewer checks them against the candidate. It does not see a model's
+  answer, a skill's note or a twin's prediction.
+- **Once only:** a candidate is judged once and expires with its evidence. A restarted
+  reviewer forgets which candidates it has seen. Those that have not expired could then be
+  judged again.
+- **Changes meanwhile:** the service compares the facts again after the reply. A revoked
+  goal or replaced reading gives `deny` with `superseded`.
+- **Failures:** a missing, late or malformed reply gives `abstain`. The time limit is
+  `limits.assure` seconds (0.5). The reviewer does not start without valid rules.
+- **Limits:** the service supplies the facts, so a faulty or compromised service could
+  supply wrong ones. The socket is not authenticated beyond its directory permissions.
+  Both must change before any verdict could be allowed to have an effect.
+
+The rules cover one resource at a time. They do not resolve conflicts between apps or goals
+and do not replace the controller's checks. The earlier
+[shadow admission fixture](#independent-shadow-admission) is unchanged and separate.
+
+To remove this, delete `assurance` from the coordinator file and leave out the compose
+file. Nothing is stored.
+
+## Optional outcome journal
+
+The journal records each finished review of the [review loop](#optional-review-loop) as a
+run, and what independent readings showed afterwards. This is off by default. It never
+sends, repeats or authorizes anything, also not after a restart.
+
+Add `journal` to the coordinator file. `{}` keeps it in memory. All fields are optional:
+
+```json
+{"path": "/journal", "runs": 256, "keep": 604800, "window": 60,
+ "expect": {"node:3": [{"metric": "gain", "unit": "dB", "low": 5, "high": 9}]}}
+```
+
+- `path`: a directory only for this journal. `compose.journal.yaml` adds a volume for it.
+- `runs` and `keep`: the most runs (up to 1024) and seconds to keep. Older runs are deleted.
+- `expect`: the readings that would show the expected outcome, by resource.
+- `window`: how many seconds after the decision a reading still counts.
+
+The service only opens runs. It issues no requests, so it has no receipts, and it cannot
+know which later reading belongs to a run. Its runs therefore stay `unknown`. Trusted
+Python code can add what it knows, by naming the run and its correlation ID:
+
+```python
+from agentic_orchestrator.goal_lifecycle.storage import FileStore
+from agentic_orchestrator.retrieval.journal import NAMESPACE, Journal
+
+journal = Journal(FileStore("/journal", name="journal.json", namespace=NAMESPACE))
+journal.receive(run_id, receipt)                     # a Receipt
+journal.observe(run_id, reading, correlation)        # a MetricObservation
+print(journal.export())
+```
+
+For runs from the service, the correlation ID is the run ID. Both methods return a reason.
+If you set `runs` or `keep` for the service, pass the same values to `Journal` here. Every
+writer applies its own limits to the whole file.
+
+| State | Meaning |
+| --- | --- |
+| `unknown` | No independent reading yet. A receipt alone, or an error reply, stays here. |
+| `partial` | Some readings are missing, or only some are in range. |
+| `satisfied` | Every expected reading was seen in range. |
+| `failed` | Every expected reading was seen, and none is in range. |
+
+A reading counts only if it is current when added, measured after the decision and any
+receipt, in scope, not derived from others, and from another source and producer than the
+receipt. The newest one counts. A receipt can come late or never, and no request is
+repeated because of it. `satisfied` says that the condition was seen. It does not say what
+caused it.
+
+**Lessons:** `journal.lessons()` counts verified outcomes for each exact version of a rule,
+skill or twin. A lesson is only a candidate. `journal.rule(lesson, reviewer, ruling)` stores
+a person's ruling (`keep`, `change` or `retire`) on exactly that lesson. Nothing reads it to
+change a policy, skill or twin. Make such a change in its own reviewed version.
+
+**References:** `Exact(space, references(journal, goals, space), clock)` offers conclusive
+outcomes to the [retrieval](#optional-exact-retrieval) interface. It returns only outcomes
+that are at most five seconds old, of goals that are still active in the same revision.
+
+**Deletion:** `journal.revoke(run_id)` keeps a run as history but stops its use.
+`journal.delete(run_id)` deletes it, and `journal.delete()` deletes everything. A damaged or
+unknown file is refused and not changed. The service then does not start. If writing fails
+later, reviews continue, and the inspection counts the failures.
+
+To remove the journal, delete `journal` from the coordinator file. The file stays until you
+delete it. Its runs contain no goal text.
+
+## Complete shadow example
+
+[SHADOW.md](SHADOW.md) runs all optional parts together with DUMMY data, with a diagram, the
+exact commands and how to follow one review from goal to outcome.
+
+## Optional guarded actions
+
+[GUARDED.md](GUARDED.md) describes an optional guard in its own container. It runs one action that
+the service recommended and an operator approved, at most once, through a normal control app. The
+service itself still sends nothing. With `actions` in the coordinator file, an admitted review also
+gets an `action` in the inspection, and the log has its ID. This is data for the operator:
+
+```json
+"actions": {"path": "/run/actions/actions.sock", "lifetime": 300, "offers": {
+  "node:92": {"action": "set-level-92", "parameters": {"level": 5},
+              "expect": [{"metric": "level", "unit": "points", "low": 4.5, "high": 5.5}]}}}
+```
+
+`offers` names one fixed action for a resource. `actions` needs `assurance`. A goal revision has
+one open request at a time, for `lifetime` seconds. The guard uses `path` to ask whether a request
+still stands. The controller's API has no login, so read
+[Before you connect real equipment](GUARDED.md#before-you-connect-real-equipment) first.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
@@ -1017,11 +1768,11 @@ anything.
 
 | Package | Contents | In the service image |
 |---|---|---|
-| `runtime` | `Service`, its configuration and backend selection | yes |
-| `goal_lifecycle` | `goals`, `storage` | yes |
-| `observation` | `evidence`, `intake`, `inspection`, `mcp` | yes |
+| `runtime` | `Service`, its configuration and backend selection, `coordinator` | yes |
+| `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
+| `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
-| `reasoning` | `scheduler` | yes |
+| `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
 | `coordination` | `commitments`, `cooperation` | no |

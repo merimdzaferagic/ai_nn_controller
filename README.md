@@ -67,6 +67,10 @@ separates its acknowledgement from a measured outcome. The
 [lifecycle example](agentic_orchestrator/README.md#offline-cancellation-and-re-enable)
 covers cancellation, disable, re-enable and fallback advice. These examples do not
 enforce operational policy.
+The [complete shadow example](agentic_orchestrator/SHADOW.md) runs all optional parts together with
+DUMMY data, from an operator's goal to a recorded outcome, and sends no command.
+An optional [guard](agentic_orchestrator/GUARDED.md) can run one action that an operator approved, at
+most once, through a normal control app.
 [Package layout](agentic_orchestrator/README.md#package-layout-and-earlier-import-paths)
 lists where each module lives and the earlier import paths.
 
@@ -779,6 +783,42 @@ The `@aic_app` decorator automatically creates:
 | `/apps/MyControlApp/state` | PUT | Update state |
 | `/apps/MyControlApp/measurements` | GET | Latest measurements |
 | `/apps/MyControlApp/control` | POST | Send manual command |
+
+### Optional observation export
+
+`/apps/{app}/measurements` shows the newest message still waiting for the app, so it is
+`null` once the app has read it, and it carries no time. For monitoring, set
+`AIC_OBSERVATIONS_PER_NODE` (1 to 1000) on the controller. It then keeps that many messages
+per node in memory and serves them at `GET /observations`. Reading removes nothing, and
+apps, nodes and the other endpoints are unaffected. The default, `0`, stores nothing and
+adds no route.
+
+```bash
+curl 'http://localhost:8000/observations?app=NetworkApp1&node=3'
+curl 'http://localhost:8000/observations?after=120&limit=100'
+```
+
+| Query | Meaning |
+|-------|---------|
+| `app`, `node` | Only this app's declared measurements, only this node |
+| `after` | Every kept observation after this `seq`, oldest first. Without it: the latest per node |
+| `limit` | Page size with `after` (default 50, at most 100). Continue from `next` |
+| `max_age` | Seconds before an observation counts as `stale` (default 30) |
+
+- The entire response body, including metadata, is limited to 1 MiB. History can return fewer
+  than `limit` rows. Continue from `next`. If a complete latest view or a single row with its
+  metadata cannot fit, HTTP 413 asks you to narrow the scope. Read individual nodes and
+  keep each node's own `instance` and `next`. No partial latest view is returned.
+- Each node has a `status` (`ok`, `stale` or `none`), the number of messages refused by
+  reason, and the apps that read it with the commands they declare.
+- `sent_at` is when the node sent the message, by the node's clock. It is not the time of
+  the measurement. `received_at` is the controller's clock. An observation is stale if
+  either time is more than `max_age` away from now. Missing source data is `null`.
+- `gap` is true if observations after `after` were already discarded. It cannot show
+  messages lost before they reached the controller. `instance` changes at each start.
+- Only measurements that an app declares are included. Messages over 64 KiB, with
+  non-finite numbers, or whose `source` differs from the node ID are refused.
+- Like the other endpoints, it has no authentication, and `source` is what the sender claims.
 
 ### Auto-Generated MCP Tools
 

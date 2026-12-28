@@ -1,0 +1,25 @@
+# The example app with its two DUMMY nodes. Node 92 acknowledges commands, node 93 does not.
+# Use it from the repository root together with the root file, see
+# agentic_orchestrator/GUARDED.md. The app's API has no login, so no port is published.
+services:
+  guarded_action_app:
+    build:
+      context: ./
+      dockerfile: control_applications/guarded_action_example/Dockerfile
+    environment:
+      AIC_OBSERVATIONS_PER_NODE: 100
+    depends_on: [aic_register, node_msg_broker, guarded_action_node_92, guarded_action_node_93]
+    networks: [aic_network]
+    command: sh -c "sleep 15 && exec python3 aic_app.py"
+  guarded_action_node_92:
+    build: &node
+      context: ./
+      dockerfile: control_applications/guarded_action_example/dummy_node/Dockerfile
+    depends_on: [aic_register, node_msg_broker]
+    networks: [aic_network]
+    command: sh -c "sleep 5 && exec python3 node.py"
+  guarded_action_node_93:
+    build: *node
+    depends_on: [aic_register, node_msg_broker]
+    networks: [aic_network]
+    command: sh -c "sleep 5 && cp node_93.conf node.conf && exec python3 node.py"
