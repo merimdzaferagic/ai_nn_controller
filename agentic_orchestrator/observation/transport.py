@@ -20,10 +20,18 @@ _NODE = re.compile(r"0|[1-9][0-9]{0,9}")
 _TOKEN = re.compile(r"[!-~]{1,4096}")
 _STATUS = re.compile(rb"HTTP/1\.[01] ([0-9]{3})(?: .*)?")
 _LOOPBACK = "127.0.0.1", "localhost"
+_FRAMING = b"content-length", b"content-type", b"content-encoding", b"transfer-encoding"
 
 
 class Refused(Exception):
-    """The request had an answer or a condition that a retry cannot improve."""
+    """There is no usable answer. code is the HTTP status, and wait the delay it asked for.
+
+    sent=False means that the request never left.
+    """
+
+    def __init__(self, reason, code=None, wait=None, *, sent=True):
+        super().__init__(reason)
+        self.code, self.wait, self.sent = code, wait, sent
 
 
 def _origin(value):
@@ -32,15 +40,43 @@ def _origin(value):
     return match[1], match[2], int(match[3] or (443 if match[1] == "https" else 80))
 
 
-class Transport:
-    """One connection per request. No redirect, proxy, cookie or compression."""
+def _wait(lines):
+    """Return a delay in whole seconds from a Retry-After header, if there is one."""
+    for line in lines:
+        name, _, value = line.partition(b":")
+        if name.lower() == b"retry-after" and re.fullmatch(rb"[0-9]{1,6}", value.strip()):
+            return int(value)
+    return None
 
-    def __init__(self, origin, token=None):
+
+async def _chunks(reader, limit):
+    """Read a body that is sent in parts. Trailers are ignored with the connection."""
+    parts, total = [], 0
+    while True:
+        line = await reader.readuntil(b"\r\n")
+        match = re.fullmatch(rb"([0-9A-Fa-f]{1,8})[ \t]*(?:;[^\r\n]*)?\r\n", line)
+        _require(match, "invalid chunk")
+        size = int(match[1], 16)
+        if not size:
+            return b"".join(parts)
+        total += size
+        _require(total <= limit, "oversized body")
+        parts.append(await reader.readexactly(size))
+        _require(await reader.readexactly(2) == b"\r\n", "invalid chunk")
+
+
+class Transport:
+    """One connection per request. No redirect, proxy, cookie or compression.
+
+    chunked accepts a body that is sent in parts, which the controller never does.
+    """
+
+    def __init__(self, origin, token=None, *, chunked=False):
         self._scheme, self._host, self._port = _origin(origin)
         self._authority = origin.split("://")[1]
         _require(token is None or self._scheme == "https" or self._host in _LOOPBACK,
                  "a token needs https or loopback")
-        self._token = token
+        self._token, self._chunked = token, chunked
 
     def _headers(self):
         lines = [f"Host: {self._authority}", "Accept: application/json", "Connection: close"]
@@ -50,7 +86,7 @@ class Transport:
             except Exception:
                 token = None
             if type(token) is not str or not _TOKEN.fullmatch(token):
-                raise Refused("credentials")
+                raise Refused("credentials", sent=False)
             lines.append(f"Authorization: Bearer {token}")
         return lines
 
@@ -59,8 +95,11 @@ class Transport:
         lines = [f"{'GET' if message is None else 'POST'} {path} HTTP/1.1", *self._headers()]
         if message is not None:
             lines += ["Content-Type: application/json", f"Content-Length: {len(body)}"]
-        reader, writer = await asyncio.open_connection(
-            self._host, self._port, limit=MAX_HEADER, ssl=self._scheme == "https" or None)
+        try:
+            reader, writer = await asyncio.open_connection(
+                self._host, self._port, limit=MAX_HEADER, ssl=self._scheme == "https" or None)
+        except OSError:
+            raise Refused("connection", sent=False) from None
         try:
             writer.write("\r\n".join([*lines, "", ""]).encode() + body)
             await writer.drain()
@@ -72,33 +111,44 @@ class Transport:
             if code != 200:
                 raise Refused({401: "refused", 403: "refused", 404: "not-offered",
                                405: "not-offered"}.get(code, "redirect" if 300 <= code < 400
-                                                       else "status"))
+                                                       else "status"), code, _wait(rest))
             headers = {}
             for line in rest:
                 name, colon, value = line.partition(b":")
                 name = name.lower()
-                _require(colon and name not in headers, "invalid header")
+                _require(colon and (name not in headers or name not in _FRAMING), "invalid header")
                 headers[name] = value.strip()
             size = headers.get(b"content-length", b"")
             _require(headers.get(b"content-type", b"").split(b";")[0] == b"application/json"
-                     and not {b"transfer-encoding", b"content-encoding"} & set(headers)
+                     and b"content-encoding" not in headers, "unsupported body")
+            if self._chunked and headers.get(b"transfer-encoding", b"").lower() == b"chunked":
+                _require(not size, "ambiguous length")
+                return load(await _chunks(reader, MAX_BODY), MAX_BODY)
+            _require(b"transfer-encoding" not in headers
                      and re.fullmatch(rb"[0-9]{1,8}", size) and int(size) <= MAX_BODY,
                      "unsupported body")
             return load(await reader.readexactly(int(size)), MAX_BODY)
         finally:
             writer.close()
 
+    async def once(self, path, message=None):
+        """Send exactly one request."""
+        try:
+            return await self._exchange(path, message)
+        except (OSError, asyncio.IncompleteReadError):
+            raise Refused("connection") from None
+        except (ValueError, asyncio.LimitOverrunError):
+            raise Refused("invalid") from None
+
     async def request(self, path, message=None):
         """GET, or POST a message. Callers only read, so a lost connection is retried once."""
-        for last in (False, True):
-            try:
-                return await self._exchange(path, message)
-            except (OSError, asyncio.IncompleteReadError):
-                if last:
-                    raise Refused("connection") from None
-                await asyncio.sleep(0.1)
-            except (ValueError, asyncio.LimitOverrunError):
-                raise Refused("invalid") from None
+        try:
+            return await self.once(path, message)
+        except Refused as exc:
+            if str(exc) != "connection":
+                raise
+        await asyncio.sleep(0.1)
+        return await self.once(path, message)
 
 
 class PolledSource:

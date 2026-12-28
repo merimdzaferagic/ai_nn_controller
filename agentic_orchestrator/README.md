@@ -1415,8 +1415,8 @@ no port there and sends the controller only reads.
 
 By default a reasoning step is a function that answers `review` or `observe`. A step can
 instead exchange structured messages, defined in `reasoning/contract.py` and the same for
-every provider. The two providers here, `deterministic` and `mock`, are local rules. No
-language model is included.
+every provider. The two built-in providers, `deterministic` and `mock`, are local rules. A
+[language model](#optional-language-model) can be added.
 
 To use it in the [review loop](#optional-review-loop), replace `adviser` with `reasoning`:
 
@@ -1464,6 +1464,63 @@ Reviewed code adds a provider by subclassing `Provider` and registering a factor
 configuration can only choose among registered names. To use a session with the earlier
 [scheduler](#synthetic-shadow-scheduler), pass `Reasoner.adapter` as its adapter. It gives
 no advice for `draft` and `abstain`, which that interface cannot express.
+
+## Optional language model
+
+A provider can ask a language model through the Chat Completions format, which hosted
+services and local servers such as vLLM and Ollama offer. It is off by default and needs no
+extra package. It has been tested only against a local stub, not with a real model.
+
+1. Name the allowed endpoints in a file, and that file in `AGENTIC_MODEL_PROVIDERS`:
+
+   ```json
+   {"version": 1, "providers": [{
+     "name": "local", "type": "chat-completions",
+     "origin": "http://localhost:11434", "path": "/v1/chat/completions", "model": "my-model",
+     "goal_text": true, "prices": {"input": 0, "output": 0}}]}
+   ```
+
+2. Choose it by name in `reasoning`, and give it a budget. The real one is zero by default,
+   so without this nothing is sent. Raise the loop's `limits.timeout` too, which must be
+   longer than all provider timeouts together:
+
+   ```json
+   {"provider": {"name": "local"}, "fallback": {"name": "deterministic"}, "timeout": 20,
+    "allowance": {"input_tokens": 8192, "output_tokens": 1024, "cost_micros": 0},
+    "budget": {"input_tokens": 1000000, "output_tokens": 100000}}
+   ```
+
+3. Give the container a route to that endpoint and nothing else. It has no network by
+   default, and inside it `localhost` is the container itself.
+
+- **What leaves:** the readings with their metric names, units, labels and ages, what is
+  missing, any history references, and the trigger. With `goal_text` also the goal's
+  objective and constraints. Never the owner, operator, environment, resource or real IDs.
+  You must set `goal_text` yourself. Labels are sent as they are.
+- **Destinations:** only the listed origins. Redirects and proxies are not followed. A
+  fallback must be named too, so nothing is sent to another service on failure.
+- **Credential:** add `"credential": "/run/secrets/model-key"`, an absolute path to a file
+  that others cannot write to. It is read for every request, so a key can be replaced. It
+  needs HTTPS or a loopback address and never appears in a log or in the inspection. A key
+  inside the configuration is refused.
+- **Prices:** per million tokens, in one currency. Before sending, the adapter assumes one
+  token for each byte of the request and the full output, and refuses if that exceeds the
+  allowance. Then it counts the tokens that the service reports. Without a report the whole
+  allowance is charged. A request that was never sent, or that the service refused, is free.
+- **Reply:** text from the model is data. It must be one JSON object with exactly the
+  expected fields, cite only readings it was given, and pass every check above. A tool call,
+  a refusal to answer or a cut-off reply counts as no answer. The model is offered no tools.
+- **Retries:** `retries` (1, at most 3) covers status 429 and temporary server errors, and
+  waits up to 10 seconds if the service asks for it. A lost connection is not repeated,
+  because the model may already have run. All of it must fit in `timeout`.
+- **Options:** `output` is `json_schema` by default. Use `json_object` or `text` for a server
+  without schemas. `effort: true` sends the allowance's effort as `reasoning_effort`.
+  `concurrency` is 1, at most 8.
+
+Instructions hidden in a goal's text can still mislead a model. The checks limit the harm to
+a poor recommendation, which an operator reads and which changes nothing by itself.
+
+To remove it, choose another provider and unset `AGENTIC_MODEL_PROVIDERS`.
 
 ## Package layout and earlier import paths
 

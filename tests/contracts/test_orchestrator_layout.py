@@ -214,24 +214,22 @@ def test_goal_book_accepts_another_store():
 
 def modules():
     for name in PACKAGES:
-        for path in sorted((SERVICE / name).glob("*.py")):
-            yield f"{name}.{path.stem}", path
+        for path in sorted((SERVICE / name).rglob("*.py")):
+            yield ".".join(path.relative_to(SERVICE).with_suffix("").parts), path
 
 
 def imports(path):
     """Yield package-relative targets, and top-level names for everything else."""
-    package = path.parent.name
+    package = path.relative_to(SERVICE).parent.parts
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             yield from ((False, alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0:
                 yield False, node.module
-            elif node.level == 1:
-                yield True, f"{package}.{node.module}"
             else:
-                assert node.level == 2
-                yield True, node.module
+                assert node.level <= len(package) + 1
+                yield True, ".".join((*package[:len(package) + 1 - node.level], node.module))
 
 
 def test_canonical_modules_have_no_cycles_or_earlier_paths():
@@ -277,8 +275,8 @@ def image_files():
 def test_image_lists_exactly_the_service_files():
     expected = {"main.py": "/main.py"}
     expected |= {f"{old.split('.')[1]}.py": None for old in SHIPPED}
-    expected |= {f"{name}/{path.name}": None for name in IMAGE
-                 for path in (SERVICE / name).glob("*.py")}
+    expected |= {str(path.relative_to(SERVICE)): None for name in IMAGE
+                 for path in (SERVICE / name).rglob("*.py")}
     expected = {k: v or f"/{PACKAGE}/{k}" for k, v in expected.items()}
     listed = list(image_files())
     assert len(listed) == len(dict(listed)) and dict(listed) == expected

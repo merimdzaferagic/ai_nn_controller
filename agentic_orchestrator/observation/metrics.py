@@ -258,14 +258,21 @@ def load(raw, limit):
     return doc
 
 
-def load_file(path, limit):
-    """Decode a trusted configuration file. Others must not be able to write to it."""
+def read_file(path, limit):
+    """Read a trusted file. Others must not be able to write to it."""
     _require(os.path.isabs(path), "expected an absolute path")
     handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with open(handle, "rb") as stream:
         mode = os.fstat(handle).st_mode
         _require(stat.S_ISREG(mode) and not mode & 0o022, "unsafe file")
-        return load(stream.read(limit + 1), limit)
+        raw = stream.read(limit + 1)
+    _require(len(raw) <= limit, "oversized file")
+    return raw
+
+
+def load_file(path, limit):
+    """Decode a trusted configuration file."""
+    return load(read_file(path, limit), limit)
 
 
 def encode(record):

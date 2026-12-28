@@ -16,6 +16,7 @@ class ServiceConfig:
     synthetic: bool
     intake: str | None = None
     coordinator: str | None = None
+    providers: str | None = None
 
     @classmethod
     def from_env(cls, env):
@@ -24,7 +25,7 @@ class ServiceConfig:
         if any(value not in ("true", "false") for value in values) or values == ["false", "true"]:
             raise ValueError("invalid inspection configuration")
         return cls(*(value == "true" for value in values), env.get("AGENTIC_GOAL_INTAKE"),
-                   env.get("AGENTIC_COORDINATOR"))
+                   env.get("AGENTIC_COORDINATOR"), env.get("AGENTIC_MODEL_PROVIDERS"))
 
 
 class _Invalid(Exception):
@@ -55,6 +56,9 @@ class Service:
                 return 2
         if config.coordinator is not None and not found:
             print("AGENTIC_COORDINATOR needs AGENTIC_GOAL_INTAKE", file=sys.stderr)
+            return 2
+        if config.providers is not None and config.coordinator is None:
+            print("AGENTIC_MODEL_PROVIDERS needs AGENTIC_COORDINATOR", file=sys.stderr)
             return 2
         try:
             book, memory = configure(self._env, self._clock, assigned)
@@ -94,7 +98,7 @@ class Service:
             await stopped.wait()
 
         async def run():
-            reviews = self._coordinator(config.coordinator, book, log, memory)
+            reviews = self._coordinator(config, book, log, memory)
             async with intake.listen(), asyncio.TaskGroup() as group:
                 worker = group.create_task(reviews.run()) if reviews else None
                 if config.inspect:
@@ -113,14 +117,19 @@ class Service:
         return 0
 
     @staticmethod
-    def _coordinator(path, book, log, memory):
+    def _coordinator(config, book, log, memory):
         """Build the optional review loop, or return None when it is not configured."""
-        if path is None:
+        if config.coordinator is None:
             return None
         from ..observation.metrics import load_file
         from .coordinator import configure as coordinate
         try:
-            return coordinate(load_file(path, MAX_FILE), book, log=log, memory=memory)
+            providers = None
+            if config.providers is not None:
+                from ..reasoning.providers.configuration import configure as external
+                providers = external(load_file(config.providers, MAX_FILE))
+            return coordinate(load_file(config.coordinator, MAX_FILE), book, log=log,
+                              memory=memory, providers=providers)
         except (OSError, TypeError, ValueError) as exc:
             raise _Invalid from exc
 

@@ -43,8 +43,17 @@ class Reply:
     usage: Usage | None = None
 
 
+class NoReply(Exception):
+    """A provider has no answer, for a short fixed reason. sent=False means it cost nothing."""
+
+    def __init__(self, reason, usage=None, *, sent=True):
+        super().__init__(reason)
+        _identifier(reason)
+        self.reason, self.usage, self.sent = reason, usage, sent
+
+
 class Provider(ABC):
-    """One way to answer. It sees only the request and returns only text."""
+    """One way to answer. It sees only the request and returns only text, or raises NoReply."""
 
     measured = True  # uses real tokens or money, and must report them
 
@@ -128,6 +137,10 @@ class Meter:
             self._spent[name] += getattr(usage, name) - value
         over = any(getattr(usage, name) > value for name, value in charge.items())
         return "over-allowance" if over else None
+
+    def refund(self, charge):
+        for name, value in charge.items():
+            self._spent[name] -= value
 
     def status(self):
         rows = {name: {"spent": spent, "limit": getattr(self._budget, name)}
@@ -298,8 +311,13 @@ class Reasoner:
         if charge is None:
             return "budget", None
         reason, reply = await self._call(name, provider, request)
+        if type(reply) is NoReply:
+            if not reply.sent:
+                self._meter.refund(charge)
+            elif reply.usage is not None:
+                self._meter.settle(provider, charge, reply.usage)
         if reason:
-            return reason, None  # what the call used is unknown, so the full charge stays
+            return reason, None  # if the use is unknown, the full charge stays
         reason = self._meter.settle(provider, charge, reply.usage)
         if reason:
             return reason, None
@@ -334,6 +352,8 @@ class Reasoner:
             task.cancel()
         if not task.done() or loop.time() >= end:
             return "timeout", None
+        if not task.cancelled() and type(task.exception()) is NoReply:
+            return task.exception().reason, task.exception()
         if task.cancelled() or task.exception() or type(task.result()) is not Reply:
             return "failed", None
         return None, task.result()
