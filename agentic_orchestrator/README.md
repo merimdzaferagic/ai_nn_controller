@@ -1522,6 +1522,91 @@ a poor recommendation, which an operator reads and which changes nothing by itse
 
 To remove it, choose another provider and unset `AGENTIC_MODEL_PROVIDERS`.
 
+## Optional notes from skills and twins
+
+The [review loop](#optional-review-loop) can ask consultants for notes beside a finished
+review. This is off by default. A note is advice for a person. It never becomes evidence,
+never changes the review or goal, is not passed to a reasoning provider, and always says
+`"authorized": false`.
+
+Results get a `notes` field with a name, kind and reason. `noted` means that `details` are
+present. They appear only in the local inspection, and the log has the rest. A consultant
+that fails or is late affects no other and no review. All are asked together, within
+`limits.consult` seconds (0.5). Notes are dropped as `stale` if the goal or a reading has
+changed meanwhile.
+
+### Simulation twins
+
+A twin is a separate process, usually its own container without a network. It shares only a
+Unix socket with the service. It gets input numbers, evidence IDs and its own labels, and
+returns numbers. It has no route to a node, the controller or the goals.
+
+Name twins under `twins` in the coordinator file. This profile fits the **DUMMY** twin in
+[dummy_twin](dummy_twin/server.py), which doubles a number and models nothing:
+
+```json
+[{"name": "sim", "type": "socket", "options": {"path": "/run/twin/twin.sock"},
+  "profile": {
+    "twin": "dummy-twin", "version": "1.0.0", "simulation": "dummy-simulation",
+    "environment_type": "synthetic", "environment_id": "lab", "resources": ["node:3"],
+    "fidelity": "toy", "calibration": "dummy-calibration-1",
+    "calibrated_at": 0, "expires_at": 4102444800,
+    "limitations": "DUMMY. Models nothing real.",
+    "inputs": {"gain": {"unit": "dB", "low": 0, "high": 50}},
+    "outputs": {"score": {"unit": "points", "low": 0, "high": 100, "uncertainty": 1}},
+    "cases": [{"inputs": {"gain": 3}, "outputs": {"score": 6}, "tolerance": 0.5}]}}]
+```
+
+Add the DUMMY twin to the service with its compose file:
+
+```sh
+docker compose -f agentic_orchestrator/compose.yaml \
+  -f agentic_orchestrator/compose.twin.yaml up --build -d
+```
+
+- **Scope:** the profile is trusted configuration. It names the environment and resources
+  that the twin models, its units and ranges, and how long its calibration holds. Outside
+  these the twin is not asked. `simulation` is the twin's own environment and must differ
+  from the one it models. State the `limitations`, which every note repeats.
+- **Reference cases:** write their expected outputs independently of the twin. It must
+  reproduce all of them in every reply, so a changed or restarted twin is checked again.
+- **Fidelity:** `toy`, `reduced` or `detailed`. It says how much is modelled, not how right
+  the result is. The twin must report the same label, version and calibration.
+- **Reasons for no note:** `missing-input`, `ambiguous-input`, `out-of-scope`,
+  `out-of-range`, `expired-calibration`, `unavailable`, `timeout`, `malformed`, `mismatch`,
+  `declined`, `failed-reference` and `too-uncertain`.
+- **Trust:** labels and IDs match a reply to its question. They do not authenticate the
+  twin. Whoever can write to the socket directory can answer.
+- **Your own twin:** serve one JSON line per connection as `dummy_twin/server.py` does, or
+  register a reviewed `Twin` class with `simulations`. `"type": "mock"` needs no process and
+  knows only the reference cases.
+
+The earlier [Amp1 twin](#optional-isolated-amp1-twin) and its fixed qualification are
+unchanged and separate.
+
+### Skills
+
+A listed [skill package](#markdown-skill-packages) with a registered handler can add a note
+too. This needs trusted Python code, because handlers and approvals do. The catalogue is
+therefore still not in the service image and no configuration file can enable it.
+
+```python
+from agentic_orchestrator.catalogue.consultant import SkillConsultant
+from agentic_orchestrator.runtime.coordinator import configure
+
+skill = SkillConsultant(book, "my-skill", "1.0.0", "lab/node:3",
+                        metric="gain", provenance="my-source")
+loop = configure(document, goals, consultants={"skill": skill})
+```
+
+Here `book` is your configured catalogue, `document` the decoded coordinator file and
+`goals` a GoalBook. The catalogue checks the file, digest, scope, handler and reference
+cases on every call. The note says whether the package is approved and does not repeat its
+text. Only an unlabelled whole `gain` in dB without an `app` and valid for at most five
+seconds can be converted. Anything else gives `unsuitable-evidence` or `refused`.
+
+To remove either, delete `twins` or stop passing `consultants`. Nothing is stored.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the

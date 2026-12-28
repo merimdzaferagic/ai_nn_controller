@@ -7,7 +7,7 @@ a revocation or read a source that the configuration does not name.
 
 import asyncio
 from collections import Counter, deque
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import time
 
@@ -16,6 +16,7 @@ from ..observation.collector import Collector, Need
 from ..observation.evidence import LIMIT, _number
 from ..observation.metrics import _require
 from ..observation.sources import SourceRegistry
+from ..reasoning.consult import Note, Panel
 from ..reasoning.planner import ReviewPlanner, Step
 from ..reasoning.policies import Registry
 from ..reasoning.reasoner import Advice, ProviderRegistry, Reasoner, describe
@@ -43,6 +44,7 @@ class Limits:
     gap: float = 0.1        # shortest time between two checks
     poll: float = 1         # between two reads of a source that is not followed
     timeout: float = 1      # for one reply
+    consult: float = 0.5    # for all notes beside one review
     retry: float = 2        # before a failed review or a lost source is tried again
     retries: int = 3        # in a row, for one goal or one followed source
     results: int = 64       # kept for display
@@ -50,7 +52,8 @@ class Limits:
 
     def __post_init__(self):
         for name, least, most in (("pause", 0.05, 60), ("gap", 0.01, 60), ("poll", 0.1, 60),
-                                  ("timeout", 0.01, 60), ("retry", 0.05, 3600)):
+                                  ("timeout", 0.01, 60), ("consult", 0.01, 60),
+                                  ("retry", 0.05, 3600)):
             value = getattr(self, name)
             _require(_number(value) and least <= value <= most, f"invalid {name}")
         for name, least in (("retries", 0), ("results", 1), ("reviews", 1)):
@@ -62,7 +65,7 @@ class Coordinator:
     """One session. needs maps a resource of this environment to what its goals need."""
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
-                 limits=Limits(), clock=time.time, log=None):
+                 limits=Limits(), clock=time.time, log=None, consultants=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -70,6 +73,7 @@ class Coordinator:
         _require(self._follow <= set(collector.followed), "a source that cannot be followed")
         if type(adviser) is Reasoner:
             _require(adviser.longest < limits.timeout, "the reply timeout is too short")
+        self._panel = Panel(consultants or {}, clock=clock, timeout=limits.consult)
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -110,6 +114,8 @@ class Coordinator:
                 "counts": dict(sorted(self._counts.items())), "results": list(self._results)}
         if type(self._adviser) is Reasoner:
             found["reasoning"] = self._adviser.status()
+        if self._panel:
+            found["consultants"] = self._panel.status()
         return found
 
     # Sources
@@ -169,7 +175,11 @@ class Coordinator:
         for _ in range(LIMIT):
             step = self._planner.next()
             if step.review:
-                self._record(*await self._ask(step.review))
+                step, review, advice = await self._ask(step.review)
+                notes = ()
+                if self._panel and step.reason == "proposed":
+                    notes = await self._consult(review)
+                self._record(step, review, advice, notes)
                 if self._late:
                     return
             else:
@@ -204,6 +214,25 @@ class Coordinator:
         self._again(review.goal, step)
         return step, review, advice
 
+    async def _consult(self, review):
+        """Collect notes for a finished review. They count only while it still stands."""
+        notes = await self._panel.ask(review)
+        if self._stands(review):
+            return notes
+        return tuple(Note(n.name, n.kind, "stale") for n in notes)
+
+    def _stands(self, review):
+        """Say whether the goal and every reading of this review are still current.
+
+        A withdrawn or expired goal has a new revision too.
+        """
+        try:
+            return (self._book.inspect(review.goal).revision == review.revision
+                    and all(self._collector.current(r.observation_id) == r
+                            for r in review.readings))
+        except Exception:  # noqa: BLE001 - fail closed when a store fails
+            return False
+
     def _again(self, key, step):
         """Ask for another look after a failed review, a bounded number of times."""
         if step.reason in ("proposed", "abstained"):
@@ -224,7 +253,7 @@ class Coordinator:
             self._said[step.goal] = step
             self._record(step)
 
-    def _record(self, step, review=None, advice=None):
+    def _record(self, step, review=None, advice=None, notes=()):
         if review:
             self._said.clear()
         self._counts[step.reason] += 1
@@ -236,6 +265,9 @@ class Coordinator:
         line = dict(entry, audit="review")
         if advice:  # the provider's own words stay out of the log
             entry["advice"], line["advice"] = describe(advice, private=True), describe(advice)
+        if notes:  # their contents too
+            entry["notes"] = [asdict(n) for n in notes]
+            line["notes"] = [{"name": n.name, "kind": n.kind, "reason": n.reason} for n in notes]
         self._results.append(entry)
         self._log(json.dumps(line, sort_keys=True))
 
@@ -255,15 +287,16 @@ def _needs(items):
 
 
 def configure(document, book, *, clock=time.time, log=None, sources=None, advisers=ADVISERS,
-              policies=None, providers=None, memory=None):
+              policies=None, providers=None, memory=None, consultants=None):
     """Build a session from a decoded trusted configuration.
 
     Reviewed code may pass its own registries. By default the sources are the REST and MCP
     adapters, limited to the origins that this configuration names, and the fixture.
+    consultants maps names to more of them, beside the twins that the configuration names.
     """
     required = {"version", "environment", "sources", "needs"}
     _require(required <= set(document) <= required | {
-                 "follow", "policies", "adviser", "reasoning", "limits"}
+                 "follow", "policies", "adviser", "reasoning", "limits", "twins"}
              and not {"adviser", "reasoning"} <= set(document)
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid coordinator configuration")
@@ -285,10 +318,16 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
             name = document.get("adviser", "deterministic")
             _require(name in advisers, "unknown adviser")
             adviser = advisers[name]
+        extra = dict(consultants or {})
+        if "twins" in document:
+            from ..twin_adapter.simulation import simulations
+            twins = simulations(document["twins"])
+            _require(not extra.keys() & twins.keys(), "repeated consultant")
+            extra |= twins
         chosen = (policies or Registry()).build({"version": 1, **document.get("policies", {})})
         return Coordinator(book, collector, adviser, _needs(document["needs"]),
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
-                           clock=clock, log=log)
+                           clock=clock, log=log, consultants=extra)
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid coordinator configuration") from exc
