@@ -119,6 +119,25 @@ class TurnContext:
         node = self._resources.get(goal.resource_id, goal.resource_id)
         return self._select(self._readings(review, goal, now), found, now, node) if found else ()
 
+    def node(self, review):
+        """Return the reference of the node that the goal of a review is about."""
+        place = self._goal(review).resource_id
+        return self._resources.get(place, place)
+
+    def expires(self, review):
+        """Return when the goal of a review ends."""
+        return self._goal(review).expires_at.timestamp()
+
+    def snapshot(self):
+        return self._context.snapshot(self._partial)
+
+    def basis(self, *refs):
+        return self._context.basis(*refs, partial=self._partial)
+
+    def moved(self, basis):
+        """Say whether something has changed that a basis rests on."""
+        return bool(self._context.objections(basis, partial=self._partial))
+
     def usable(self, review, reading):
         """Say whether a sample is fresh enough for the goal of this review."""
         goal, now = self._goal(review), self._clock()

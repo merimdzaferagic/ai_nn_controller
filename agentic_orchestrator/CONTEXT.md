@@ -607,4 +607,46 @@ By default nothing is listed, so nothing can be requested. `consult.adviser` can
 `seconds`. A plan then counts as `review`. Only trusted code can set this up, not a configuration
 file.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py`.
+## From a plan to a recommendation
+
+`ActionPlanner` compares each step of a plan with actions that a person has reviewed. The result is a
+document for a person. It approves nothing and sends nothing. The
+[separate guard](GUARDED.md) keeps its own configuration, approvals and checks, and does not read it.
+
+```json
+{"version": 1, "actions": [{
+  "target": {"schema": "guard-target/1", "...": "what the guard answers to resolve"},
+  "controller": "lab", "sha256": "<digest of the reviewed operation>", "effect": "sets-level",
+  "requires": ["level"], "lifetime": 120,
+  "expect": [{"metric": "level", "unit": "points", "parameter": "level", "within": 0.5}]}]}
+```
+
+```python
+from agentic_orchestrator.context.action_planning import ActionPlanner, read_actions
+
+planner = ActionPlanner(turns, read_actions(text))
+for found in planner.recommend(advice):     # one for each step
+    print(found.explain())                  # facts only. found.words has the provider's own
+    reason = planner.objection(found)       # ask again before anyone relies on it. None: it still stands
+```
+
+`target` is the document that an approver gets from the guard for
+[`resolve`](GUARDED.md#requests-to-the-guard). `sha256` is the `digest` of the operation in a snapshot,
+as in a profile. `effect` must be what a [reviewed profile](#domains-and-profiles) says about it.
+`expect` is a fixed range (`low`, `high`) or one around a proposed value.
+
+| Status | Meaning |
+|---|---|
+| `linked` | The operation, version, node, resource, controller and effect are those of an entry, every value is within the guard's limits, the app runs and the evidence in `requires` is there. |
+| `advisory` | Something is not certain: `unlisted`, `unsupported-operation`, `changed-schema`, `uncertain-effect`, `another-effect`, `not-running`, `missing-evidence` or `open-parameter`. No action is named. |
+| `abstained` | It must not be considered: `direct-command`, `not-an-action`, `another-node`, `another-target`, `reserved-input`, `outside-limits`, `conflicting`, `repeated`, or the reason why the answer no longer stands. |
+
+* Direct commands are never linked, whatever an entry says. `action` and `expires_at` belong to the
+  guard, so a plan that fills them in is refused.
+* Steps that set different values for one operation, or expect different values of one metric, are
+  all refused. Pass open recommendations as `others` to compare with them too.
+* A linked recommendation holds for `lifetime` seconds at most. `objection` gives a reason if the
+  goal, the operation, its meaning or the app has changed, or if fresh evidence is missing. A restart
+  forgets all of them, and a changed copy is `unknown`.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py`.
