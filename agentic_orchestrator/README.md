@@ -1610,6 +1610,9 @@ cases on every call. The note says whether the package is approved and does not 
 text. Only an unlabelled whole `gain` in dB without an `app` and valid for at most five
 seconds can be converted. Anything else gives `unsuitable-evidence` or `refused`.
 
+`ContextSkillConsultant` chooses among several listed skills by what they need. See
+[skills that fit](CONTEXT.md#skills-that-fit).
+
 To remove either, delete `twins` or stop passing `consultants`. Nothing is stored.
 
 ## Optional decision records
@@ -1781,7 +1784,7 @@ anything.
 | `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
-| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all, `refresh` keeps it up to date, `bindings` turns advertised metrics into qualified observations, `graph` answers questions about what is connected, `correlation` puts samples side by side that belong together, and `memory` with `storage` keeps an optional history | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all, `refresh` keeps it up to date, `bindings` turns advertised metrics into qualified observations, `graph` answers questions about what is connected, `correlation` puts samples side by side that belong together, and `memory` with `storage` keeps an optional history, and `skill_selection` finds declared skills that fit a node | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |

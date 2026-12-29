@@ -438,4 +438,52 @@ on without it, and `stored` in the inspection says `failed`. Several processes c
 directory. To go back, remove `store` from the configuration. Goals, journals and memory
 references keep their own stores and formats.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py`.
+## Skills that fit
+
+A listed [skill package](README.md#markdown-skill-packages) can be used only where it fits. A
+reviewed declaration beside the package says what it needs. The `SKILL.md` format does not change.
+
+```json
+{"version": 1, "skills": [{
+  "skill": "dummy-gain-review", "version": "1.0.0", "scope": "bench/node:lab:3",
+  "sha256": "<digest of the reviewed SKILL.md>", "handler": "dummy-gain-threshold@1.0.0",
+  "domains": ["dummy"],
+  "capabilities": [{"kind": "measurement", "name": "level", "app": "Demo", "means": {"unit": "dB"}}],
+  "evidence": [{"metric": "gain", "unit": "dB"}],
+  "outputs": ["review"]}]}
+```
+
+```python
+from agentic_orchestrator.catalogue.consultant import ContextSkillConsultant
+from agentic_orchestrator.context.skill_selection import SkillSelector
+
+skills = ContextSkillConsultant(book, SkillSelector.read(text), context.snapshot, provenance="my-source")
+loop = configure(document, goals, consultants={"skills": skills})
+```
+
+`book` is a catalogue that only this consultant uses, and `context` a `NetworkContextService`.
+Handlers and approvals need trusted Python code, so no configuration file can enable this, and the
+service image contains only the selector.
+
+For each review, `SkillSelector.select` compares every declaration with the current context and the
+observations of that review:
+
+* The node named in `scope` must be current and in the same environment. Its domain must be stated
+  without contradiction and be listed in `domains`.
+* An app must offer each capability for exactly this node, now, and with the reviewed `means`. Leave
+  out `app` only if one app offers it. Two are `ambiguous-capability`, and none is chosen.
+  An operation can be required to exist. It is never called.
+* The review must contain a current observation of each `evidence` metric of this node, in this unit.
+
+Everything is compared by exact names. A skill that does not fit abstains with a reason such as
+`another-domain`, `stale-capability` or `missing-evidence`. For those that fit, the catalogue checks
+the file, digest, handler, reference cases and approval again, and then runs the registered
+handler. A skill without a current approval gives `not-approved` and does not run. If what a match
+rests on changes meanwhile, the reason is `context-changed`.
+
+The note names the package, digest, handler, capabilities and observations behind each outcome, and
+holds until its `valid_until` at most. It never repeats the text of a package, which is data and
+cannot choose a handler. The note is advice for a person and permits nothing. Packages of format 1
+still take only a whole `gain` in dB that is valid for at most five seconds.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py`.
