@@ -129,4 +129,48 @@ looks. A kind is no permission: the separate guard keeps its own rules and does 
 flat schemas of numbers, integers, booleans and strings. Any other schema is unsupported as a
 whole, with a reason. The exact schema stays in the record.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/integration/test_context_discovery.py`.
+## Domains and profiles
+
+Apps and nodes do not say what they are for or which unit a value has. A person can describe
+that in two optional JSON documents. Neither needs a change to an app, a node or this code.
+
+* A **domain** is a vocabulary: `name`, `roles`, `relations`, `quantities` with their valid
+  units, and `directions`. There are no built-in domains. Any area can be added.
+* A **profile** uses those words for exact names of one controller and one environment. It has
+  `nodes`, `applications`, `metrics`, `operations` and `relations`, a `revision` such as
+  `1.0.0`, and a validity in Unix seconds. Every part may be left out. What is not described
+  stays unknown.
+
+```python
+import hashlib, json
+from pathlib import Path
+from agentic_orchestrator.context.semantics import SemanticCatalogue
+
+folder = Path("agentic_orchestrator/context/profiles")
+reviewed = {"dummy_profile.json": hashlib.sha256((folder / "dummy_profile.json").read_bytes()).hexdigest()}
+catalogue = SemanticCatalogue.build(
+    json.loads((folder / "dummy_domains.json").read_text()),
+    [((folder / name).read_bytes(), sha256) for name, sha256 in reviewed.items()])
+assert catalogue.profiles[0].claim.basis == "declared"
+```
+
+In real use, write the reviewed SHA-256 into the configuration instead of computing it from
+the file. Only that exact content is accepted. Unknown words, units or fields, repeated
+descriptions and another schema version are refused when the profile is read.
+
+`catalogue.apply(records, now)` adds relations and meanings to the records of the normalizer
+and changes none of them. What a profile says has the basis `declared` and names the profile
+and its revision, so it is never mistaken for something that was discovered. Profiles that
+disagree give `conflict`. These gaps say what did not fit:
+
+| Gap | Meaning |
+|---|---|
+| `described-but-not-found` | the profile names something that was not discovered; nothing is created |
+| `description-of-another-version` | the operation's schema is not the one that was reviewed |
+| `profile-not-valid-now` | outside its validity, so the whole profile is ignored |
+| `profile-for-another-environment` | the controller belongs to another environment, so the same |
+
+`purpose` and `constraint` are text for people. Nothing interprets them. A profile cannot
+approve, permit or start anything, and nothing is downloaded or run to read one.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py`.
