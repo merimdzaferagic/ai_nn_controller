@@ -62,4 +62,45 @@ assert found.meaning(level, "unit") == ("dB", "declared")
 assert found.meaning("node:lab:3", "domain") == (None, "unknown")
 ```
 
-Run `python -m pytest -q tests/contracts/test_network_context.py`.
+## Discovery
+
+`context.discovery.ControllerDiscovery` asks one configured controller what it exposes. It
+sends only these GET requests and finds new apps without their names in code or settings:
+
+| Request | Used for |
+|---|---|
+| `/mcp/` | expected server name and version, number of tools |
+| `/observations?limit=1` | ID of this run of the controller, if the optional export is on |
+| `/apps`, `/apps/{app}/info` | apps, their state, and the nodes and names they read or control |
+| `/mcp/tools/{app}`, `/mcp/schema/{tool}` | tools with their type and exact input schema |
+
+It never calls a tool, reads a measurement or takes anything from an app's queue. It follows
+no redirect and no address from an answer. Tool descriptions are dropped.
+
+```python
+import asyncio
+from agentic_orchestrator.context.registry import DiscoveryRegistry, controller_discovery
+
+kinds = DiscoveryRegistry({"controller": controller_discovery(["http://controller:8000"])})
+source, = kinds.configure([{"type": "controller", "options": {
+    "name": "lab", "origin": "http://controller:8000",
+    "environment_type": "synthetic", "environment_id": "bench"}}])
+found = asyncio.run(source.discover())
+print(found.status, [app.name for app in found.apps], found.gaps)
+```
+
+Reviewed code lists the allowed origins and token providers. Configuration can only choose
+among them. `timeout` (10 seconds) covers the whole discovery and `lifetime` (60 seconds)
+is how long the answer counts. `apps` and `nodes` can narrow what is looked at.
+
+`status` is `complete`, `partial` or `unavailable`. Every reason for less than complete is a
+`Gap`, such as `timeout`, `redirect`, `truncated`, `too-many-apps`, `invalid-schema` or
+`changed`. A fault in one app leaves the others usable. Without a usable list of apps there is
+no answer at all. `no-instance` means that the export is off, so a restart of the controller
+cannot be noticed and the answer is always partial. Limits are 64 apps, 256 tools, 64 nodes
+per app and 256 names per node.
+
+The API has no login of its own, so the expected name proves nothing about who answered. It
+reports neither units, roles nor connections between nodes, and none are guessed.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/integration/test_context_discovery.py`.
