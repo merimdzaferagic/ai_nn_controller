@@ -24,7 +24,7 @@ def credential(path):
     return read
 
 
-def configure(document, registry=None):
+def configure(document, registry=None, types=TYPES):
     """Add the configured providers to a registry. The configuration cannot name code."""
     registry = ProviderRegistry() if registry is None else registry
     _require(type(document) is dict and document.keys() == {"version", "providers"}
@@ -36,7 +36,7 @@ def configure(document, registry=None):
             options = dict(entry)
             name, kind = options.pop("name"), options.pop("type")
             path = options.pop("credential", None)
-            provider = TYPES[kind](**options, token=path and credential(path))
+            provider = types[kind](**options, token=path and credential(path))
         except (KeyError, TypeError) as exc:
             raise ValueError("invalid provider") from exc
         registry.register(name, lambda provider=provider: provider)

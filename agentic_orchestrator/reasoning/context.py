@@ -54,6 +54,11 @@ class TurnContext:
         self._correlator, self._policies, self._selector = correlator, policies, selector
         self._memory, self._partial, self._margin, self._wait = memory, partial, margin, wait
 
+    @property
+    def wait(self):
+        """The longest time that the preparation of one turn may take, in seconds."""
+        return self._wait
+
     async def prepare(self, review, *, external=False):
         """Return what one open review may know, or raise Refused with the reason."""
         _require(type(review) is Review, "expected review")

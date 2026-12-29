@@ -534,4 +534,39 @@ seconds (5) is renewed, for at most `wait` seconds (5). `objection` gives a reas
 readings, the history or anything that the view rests on has changed since. A change elsewhere in
 the network does not matter.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py`.
+## Asking with the context
+
+A session can ask a provider about such a view. It uses version 2 of the
+[reasoning messages](README.md#structured-reasoning). Version 1 is unchanged, and a provider of one
+version cannot be used in a session of the other. The review loop does not use this session yet.
+
+```python
+from agentic_orchestrator.reasoning.context_reasoner import ContextRegistry
+from agentic_orchestrator.reasoning.providers.context_provider import configure
+
+registry = ContextRegistry(turns)      # has the local rule "deterministic"
+configure(providers, registry)         # optional: the file format of AGENTIC_MODEL_PROVIDERS
+session = registry.build({"provider": {"name": "local-model"}, "fallback": {"name": "deterministic"},
+                          "timeout": 20, "allowance": {...}, "budget": {...}}, goals)
+advice = await session(review)
+```
+
+* **Answers.** The decisions `review`, `observe`, `draft` and `abstain` remain. `plan` is new: up to
+  eight steps, each with the ID of a listed operation, a purpose and one value for each input. `null`
+  leaves a value to a person. An answer can also name skills to consult. `advice.prepared.view.refs`
+  says what the IDs stand for.
+* **Checks.** Every ID must be in the view and of the right kind. The goal, its revision and the
+  generation of the context must match, and an input must fit its stated type, choices and range.
+  Free text is not accepted as an input. Unknown fields, tool calls and web addresses are refused.
+  The turn is checked again before an answer counts.
+* **No permission.** A plan is a suggestion that nothing carries out. Someone with the authority must
+  enter an action in the usual way.
+* **Views.** A language model always gets the view for outside, also if it runs on the same machine.
+  Without a policy for it, no model is asked and the fallback answers. The goal's words need
+  `goal_text`, as in version 1.
+* **Limits.** Allowance, budgets, timeout and fallback work as in version 1. The time to renew a
+  context comes on top of the timeout.
+
+It has been tested only against a local stub, not with a real model.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py`.
