@@ -259,4 +259,58 @@ why such a context is always partial.
 A basis is no permission, and a reading can be up to `every` seconds old. The guard and the app
 still make their own checks.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py`.
+## From advertised metrics to observations
+
+An advertised metric is a name. It has no value, and its unit and the time of its values are not
+known. `context.bindings` turns it into observations only if a reviewed rule says what it is. The
+rule names the fields of one controller. Which nodes have them comes from the context, so a new
+node or app needs no change:
+
+```json
+{"version": 1, "readers": [{
+  "source_id": "bench-levels", "controller": "lab", "producer": "dummy", "trusted_time": true,
+  "metrics": [{"key": "target_gain", "field": "amp1_target_gain", "type": "number", "unit": "dB"}],
+  "options": {"sampled_on_send": true}}]}
+```
+
+```python
+from agentic_orchestrator.context.bindings import ObservationBinder, read_rules
+from agentic_orchestrator.observation.rest import rest_sources
+
+binder = ObservationBinder(context, read_rules(text), rest_sources(["http://aic_server:8000"]))
+await binder.update()           # again after each refresh of the context
+collector = binder.collector    # None if the context no longer supports it
+```
+
+`trusted_time` and `options` mean the same as for the
+[REST source](README.md#reading-from-the-controllers-rest-api), and one of its two ways to state
+the time is needed here too. Without one, values stay `unqualified`. The controller's address
+comes from the context and must be among the allowed origins. The export must be on
+(`AIC_OBSERVATIONS_PER_NODE`), otherwise every value is `not-offered`.
+
+`binder.plan` lists each series with the advertisements it rests on, and why others have none:
+
+| Reason | Meaning |
+|---|---|
+| `no-controller` | the controller is not in the context or out of reach |
+| `not-advertised` | no app names this metric; an app that reads "everything" names none |
+| `no-acquisition-data` | the node's own time or identity field is not advertised |
+| `unit-conflict`, `time-conflict` | a profile says something else than the rule |
+| `unsupported-node` | the export cannot serve this node number |
+| `too-many-nodes`, `too-many-series` | a limit of a source (64) or a collector (1024) |
+
+* **One sample stays one.** A node is read once per metric, however many apps advertise it, and
+  the series names no app. Rules that would give a sample two identities are refused.
+* **Resources** are named `node:<controller>:<node>`, so equal numbers at two controllers stay
+  apart. Goals must use the same name. `"resource": "node:"` gives the shorter `node:3` instead,
+  for one controller only.
+* **Time and identity** stay those of the sample, also after a rebuild.
+* **Changes.** `collector` is `None` as soon as something it rests on is gone, changed or out of
+  reach. `update()` then begins a new one. As after any restart, only what is measured from then
+  on counts as evidence. Changes elsewhere in the network leave the collector alone.
+
+This reads the controller's own copies and takes nothing from an app's queue. The generated
+measurement tools are not used: they show only what still waits in such a queue, without time
+or identity. Nothing joins the message broker. The service does not start a binder itself.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
