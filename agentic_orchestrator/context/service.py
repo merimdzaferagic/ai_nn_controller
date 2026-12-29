@@ -1,4 +1,4 @@
-"""Optional bootstrap that builds the network context when the orchestrator starts.
+"""Optional service that builds the network context at the start and keeps it up to date.
 
 It runs beside everything else and nothing waits for it. Readers get a snapshot only while
 the context is usable, so a turn that needs one can abstain. This holds no route for
@@ -9,6 +9,7 @@ import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
 import json
+import random
 import time
 
 from ..observation.evidence import _number
@@ -16,6 +17,7 @@ from ..observation.metrics import _environment, _require, read_file
 from .contracts import RECORDS, snapshot
 from .discovery import Discovery, DiscoverySource
 from .normalization import CapabilityNormalizer
+from .refresh import advance, basis, objections, pause, reconcile
 from .registry import DiscoveryRegistry, controller_discovery
 from .semantics import MAX_PROFILE, SemanticCatalogue
 
@@ -29,15 +31,20 @@ AGAIN = "timeout", "changed"    # gaps that another attempt may close
 class Limits:
     """Seconds, except for the number of attempts."""
 
-    attempts: int = 5    # to find every controller after the start
-    retry: float = 2     # between two attempts
-    wait: float = 30     # for the answers to one attempt
+    attempts: int = 20    # in a row without any usable context, before it gives up
+    retry: float = 2      # after the first failure, then twice as long each time
+    most: float = 300     # longest wait between two attempts
+    wait: float = 30      # for the answers to one attempt
+    every: float = 20     # between two readings
+    remember: float = 900    # how long something out of reach is kept as last known
 
     def __post_init__(self):
         _require(type(self.attempts) is int and 0 < self.attempts <= 100, "invalid attempts")
-        for name, least, most in (("retry", 0.05, 3600), ("wait", 0.05, 120)):
+        for name, least, most in (("retry", 0.05, 3600), ("wait", 0.05, 120), ("every", 0.05, 3600),
+                                  ("most", 0.05, 3600), ("remember", 0, 86400)):
             value = getattr(self, name)
             _require(_number(value) and least <= value <= most, f"invalid {name}")
+        _require(self.retry <= self.most and self.every <= self.most, "invalid most")
 
 
 class _Unusable(Exception):
@@ -48,7 +55,7 @@ class NetworkContextService:
     """One session. The sources, profiles and environment come from trusted setup."""
 
     def __init__(self, sources, catalogue=None, *, environment, enabled=True, limits=Limits(),
-                 clock=time.time, log=None):
+                 clock=time.time, log=None, chance=random.random):
         self._sources, self._catalogue = tuple(sources), catalogue or SemanticCatalogue()
         _environment(*environment)
         _require(self._sources and all(isinstance(s, DiscoverySource) for s in self._sources)
@@ -56,9 +63,14 @@ class NetworkContextService:
         _require(type(enabled) is bool, "invalid switch")
         self._environment, self._enabled = tuple(environment), enabled
         self._limits, self._clock, self._log = limits, clock, log or (lambda line: None)
+        self._chance = chance    # spreads the readings of several orchestrators
         self._found, self._reason, self._digest = None, None, None
         self._gaps = ()    # of the latest attempt
-        self._attempts, self._generation = 0, 0
+        self._last, self._since, self._away = None, {}, set()    # survive an outage
+        self._changes = {}
+        self._attempts, self._failures, self._generation = 0, 0, 0
+        self.refreshing = False
+        self._wake = asyncio.Event()
         self._started = False
         self._first = asyncio.Event()
         self._said = None
@@ -80,6 +92,27 @@ class NetworkContextService:
         """Return the current context, or None. Only a caller that reads its gaps may ask for partial."""
         return self._found if self.state in ("ready", *(("partial",) if partial else ())) else None
 
+    @property
+    def given_up(self):
+        """Say whether it has failed too often and now waits for a request."""
+        return self._found is None and self._failures >= self._limits.attempts
+
+    def last_known(self):
+        """Return the latest context that was usable, however old. It is for display only."""
+        return self._last
+
+    def basis(self, *refs, partial=False):
+        """Note what a turn relies on: these records, what they need and what is said of them."""
+        return basis(self.snapshot(partial), self._since, refs, self._clock())
+
+    def objections(self, base, *, partial=False):
+        """Return why a basis no longer stands, or nothing. Ask again right before using it."""
+        return objections(self.snapshot(partial), self._since, base, self._clock())
+
+    def wake(self):
+        """Ask for a new reading soon. Several requests lead to one."""
+        self._wake.set()
+
     async def first(self):
         """Wait for the first result, whatever it is, or for the end of this session."""
         await self._first.wait()
@@ -90,44 +123,72 @@ class NetworkContextService:
         if state == "disabled":
             return {"state": state}
         found = self._found
-        return {"state": state, "attempts": self._attempts, "generation": self._generation,
-                "reason": "expired" if found and state == "unavailable" else self._reason,
-                "valid_until": found.valid_until if found else None, "digest": self._digest,
-                "counts": {name: len(getattr(found, name)) for name in RECORDS} if found else {},
-                "gaps": [{"subject": g.subject, "reason": g.reason} for g in self._gaps[:SHOWN]]}
+        doc = {"state": state, "attempts": self._attempts, "failures": self._failures,
+               "given_up": self.given_up, "generation": self._generation, "changes": self._changes,
+               "reason": "expired" if found and state == "unavailable" else self._reason,
+               "valid_until": found.valid_until if found else None, "digest": self._digest,
+               "counts": {name: len(getattr(found, name)) for name in RECORDS} if found else {},
+               "gaps": [{"subject": g.subject, "reason": g.reason} for g in self._gaps[:SHOWN]]}
+        if state == "unavailable" and self._last:
+            doc["last_known"] = {"generation": self._last.generation,
+                                 "age": round(max(self._clock() - self._last.created_at, 0), 1)}
+        return doc
 
-    # Bootstrap
+    # Readings
 
     async def run(self):
-        """Build the context, then keep it until cancelled. A failure stays in here."""
+        """Build the context and renew it until cancelled. A failure stays in here."""
         _require(not self._started, "a session runs once")
         self._started = True
         if not self._enabled:
             self._first.set()
             return
         try:
-            while self._attempts < self._limits.attempts:
+            while True:
+                self.refreshing = True
                 again = await self._attempt()
+                self._failures = self._failures + 1 if again else 0
+                self.refreshing = False
                 self._first.set()
                 self._note()
-                if not again:
-                    break
-                await asyncio.sleep(self._limits.retry)
-            await asyncio.Event().wait()
+                await self._rest()
         finally:
-            self._found, self._reason, self._digest, self._gaps = None, "stopped", None, ()
+            self.refreshing, self._found, self._last, self._reason = False, None, None, "stopped"
+            self._digest, self._gaps, self._changes = None, (), {}
             self._first.set()
             await self._close()
+
+    async def _rest(self):
+        """Wait for the next reading, or for a request once the shortest pause is over."""
+        usable = self._found is not None
+        if self.given_up:
+            await self._wake.wait()
+            self._failures = 0
+        else:
+            left = self._found.valid_until - self._clock() if usable else 0
+            wait = pause(self._limits, self._failures, usable, left, self._chance())
+            least = min(wait, self._limits.retry)
+            await asyncio.sleep(least)
+            try:
+                async with asyncio.timeout(wait - least):
+                    await self._wake.wait()
+            except TimeoutError:
+                pass
+        self._wake.clear()
 
     async def _attempt(self):
         """Replace the context as a whole. Return whether another attempt may find more."""
         self._attempts += 1
-        self._gaps = ()
+        gaps, since, changes, away = (), self._since, {}, {s.name for s in self._sources}
         try:
             async with asyncio.timeout(self._limits.wait):
                 answers = await asyncio.gather(*(s.discover() for s in self._sources))
-            found, again = self._build(answers)
-            reason = None
+            self._check(answers)
+            gaps = tuple(gap for answer in answers for gap in answer.gaps)
+            found, since, changes = self._build(answers)
+            gaps, reason = found.gaps, None
+            away = {a.controller.name for a in answers if a.status == "unavailable"}
+            again = bool(away) or any(gap.reason in AGAIN for gap in gaps)
         except _Unusable as exc:
             found, again, reason = None, True, str(exc)
         except TimeoutError:
@@ -136,26 +197,32 @@ class NetworkContextService:
             found, again, reason = None, True, "invalid"
         except Exception:  # noqa: BLE001 - a source must not end the service, and its text stays out
             found, again, reason = None, True, "failed"
-        self._found, self._reason = found, reason
-        self._digest = found.digest if found else None
-        self._gaps = found.gaps if found else self._gaps
-        self._generation += found is not None
+        # Nothing below waits, so a reader sees either the old state or the new one.
+        self._found, self._reason, self._gaps, self._since = found, reason, gaps, since
+        self._digest, self._changes = found.digest if found else None, changes
+        self._away = away if found else self._away | away
+        if found:
+            self._last, self._generation = found, found.generation
         return again
 
-    def _build(self, answers):
+    def _check(self, answers):
         now = self._clock()
         for source, answer in zip(self._sources, answers):
             if not self._qualified(source, answer, now):
                 raise _Unusable("unqualified")
-        self._gaps = tuple(gap for answer in answers for gap in answer.gaps)
+
+    def _build(self, answers):
         if all(answer.status == "unavailable" for answer in answers):
             raise _Unusable("no-controller")
-        records = self._catalogue.apply(CapabilityNormalizer().normalize(*answers), now)
-        # It is valid for as long as everything in it is.
-        until = min(row.claim.until for name, rows in records.items() if name != "gaps" for row in rows)
+        now = self._clock()
+        records = reconcile(self._last, CapabilityNormalizer().normalize(*answers), answers, now,
+                            self._limits.remember)
+        records = self._catalogue.apply(records, now)
+        # It is valid for as long as everything that is available in it.
+        until = min(row.claim.until for name, rows in records.items() if name != "gaps"
+                    for row in rows if row.claim.availability == "available")
         found = snapshot(self._generation + 1, now, until, **records)
-        return found, (any(a.status == "unavailable" for a in answers)
-                       or any(gap.reason in AGAIN for gap in found.gaps))
+        return found, *advance(self._since, self._last, found, self._away)
 
     def _qualified(self, source, answer, now):
         """A source speaks only for the controller it is named after, here and now."""
@@ -178,12 +245,12 @@ class NetworkContextService:
                 pass
 
     def _note(self):
-        """Log each change of the result once, without any text from a controller."""
+        """Log each change once, without any name or text from a controller."""
         said = self.state, self._reason, dict(Counter(g.reason for g in self._gaps))
-        if said != self._said:
+        if said != self._said or self._changes:
             self._said = said
             self._log(json.dumps({"audit": "context", "at": self._clock(), "state": said[0],
-                                  "reason": said[1], "gaps": said[2],
+                                  "reason": said[1], "gaps": said[2], "changes": self._changes,
                                   "generation": self._generation}, sort_keys=True))
 
 

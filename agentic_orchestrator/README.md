@@ -1762,9 +1762,9 @@ still stands. The controller's API has no login, so read
 
 ## Optional network context
 
-At its start the service can find out which apps, nodes and tools a controller exposes. This is
-off unless `AGENTIC_NETWORK_CONTEXT` names a configuration file. It sends only `GET` requests,
-delays nothing and permits nothing. See [Network context](CONTEXT.md#at-the-start-of-the-service).
+The service can find out which apps, nodes and tools a controller exposes, and keep that up to
+date. This is off unless `AGENTIC_NETWORK_CONTEXT` names a configuration file. It sends only `GET` requests,
+delays nothing and permits nothing. See [Network context](CONTEXT.md#in-the-service).
 
 ## Package layout and earlier import paths
 
@@ -1781,7 +1781,7 @@ anything.
 | `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
-| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all at the start | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all and `refresh` keeps it up to date | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |

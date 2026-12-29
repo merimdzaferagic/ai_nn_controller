@@ -173,10 +173,10 @@ disagree give `conflict`. These gaps say what did not fit:
 `purpose` and `constraint` are text for people. Nothing interprets them. A profile cannot
 approve, permit or start anything, and nothing is downloaded or run to read one.
 
-## At the start of the service
+## In the service
 
-Name a file in `AGENTIC_NETWORK_CONTEXT` and the service builds the context by itself. The
-file must be readable by user 10001 and not writable by its group or others:
+Name a file in `AGENTIC_NETWORK_CONTEXT` and the service builds the context by itself and
+keeps it up to date. The file must be readable by user 10001 and not writable by its group or others:
 
 ```json
 {"version": 1,
@@ -184,7 +184,7 @@ file must be readable by user 10001 and not writable by its group or others:
  "sources": [{"type": "controller", "options": {"name": "lab", "origin": "http://aic_server:8000"}}],
  "domains": [{"name": "dummy-transport", "roles": ["relay"]}],
  "profiles": [{"path": "/config/dummy_profile.json", "sha256": "<the reviewed SHA-256>"}],
- "limits": {"attempts": 5, "retry": 2}}
+ "limits": {"every": 20}}
 ```
 
 `domains`, `profiles` and `limits` may be left out. The container has no network by default, so
@@ -201,21 +201,62 @@ Changes to the file apply after a restart.
 | `partial` | usable, but with gaps that a reader must look at |
 | `unavailable` | no result, or one that has expired |
 
-The bootstrap runs beside the rest of the service. Goals, reviews and shutdown never wait for
-it, and a failure stays inside it. If a controller does not answer, it is tried `attempts`
-times, `retry` seconds apart. One attempt takes at most `wait` (30) seconds. After that the
-result stays as it is until it expires, 60 seconds after discovery unless `lifetime` says
-otherwise. Then the state is `unavailable`.
+All of this runs beside the rest of the service. Goals, reviews and shutdown never wait for it,
+and a failure stays inside it.
 
 With `AGENTIC_INSPECTION=true` the snapshot has a `context` field with the state, counts and
-gaps. Each change of the result is one log line marked `"audit": "context"`. Neither contains
-addresses or text from a controller.
+gaps. Gaps name apps by their reference. Each change is one log line marked `"audit": "context"`,
+with counts and reasons only. Neither contains addresses or descriptions.
 
 In code, `NetworkContextService.snapshot()` returns the context only while it is `ready`, and
 `snapshot(partial=True)` also accepts a partial one. Otherwise the answer is `None` and a
 caller that needs the context should abstain. `await first()` waits for the first result.
+`last_known()` returns the latest usable context, however old, for display only.
 
 A source counts only for the controller that it is named after, in the configured environment
 and at the current time. If any source breaks this, there is no context at all.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py`.
+## Staying up to date
+
+The service reads everything again every 20 seconds and replaces the snapshot as a whole, so a
+reader has the old one or the new one and never a mixture. `limits` sets the pace, in seconds:
+
+| Name | Default | Meaning |
+|---|---|---|
+| `every` | 20 | between two readings; at the latest after half of the remaining validity |
+| `retry` | 2 | after a failure, then twice as long each time; also the shortest pause |
+| `most` | 300 | longest pause after failures |
+| `attempts` | 20 | failures in a row without any usable context before it gives up |
+| `wait` | 30 | for the answers to one reading |
+| `remember` | 900 | how long something out of reach is kept as last known |
+
+Pauses are up to a fifth shorter at random, so several orchestrators do not ask together.
+`wake()` asks for a reading soon, also after giving up.
+
+**Gone or out of reach.** A record that is missing from a completely read list is gone. If the
+list was cut off or the controller did not answer, nothing is deleted. The record stays with
+its old time and the availability `unavailable`, so `claim.current(now)` is false. If no
+controller answers, the state is `unavailable` at once and only `last_known()` still shows
+the earlier context.
+
+**Relying on it.** A turn, plan or skill binding notes what it relies on and asks again right
+before it uses the result:
+
+```python
+basis = context.basis("operation:lab:Demo:Demo_hold")
+...
+if context.objections(basis):    # (reference, reason) pairs
+    ...                          # discard the result
+```
+
+A basis covers the records, everything they need and what is said about them. The reasons are
+`gone`, `lost` (out of reach), `changed`, or `unavailable` for the whole context. An app that was
+removed and added again counts as changed. So does everything of a controller that restarted.
+If a controller has no instance ID, a restart shows only as an interruption, so everything
+counts as changed after one. A restart between two readings can then go unnoticed, which is
+why such a context is always partial.
+
+A basis is no permission, and a reading can be up to `every` seconds old. The guard and the app
+still make their own checks.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py`.
