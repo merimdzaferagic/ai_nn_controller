@@ -16,10 +16,12 @@ from ..observation.evidence import _number
 from ..observation.metrics import _environment, _require, read_file
 from .contracts import RECORDS, snapshot
 from .discovery import Discovery, DiscoverySource
+from .memory import ContextMemory
 from .normalization import CapabilityNormalizer
 from .refresh import advance, basis, objections, pause, reconcile
 from .registry import DiscoveryRegistry, controller_discovery
 from .semantics import MAX_PROFILE, SemanticCatalogue
+from .storage import open_store
 
 VERSION = 1
 CLOSING = 5
@@ -55,7 +57,7 @@ class NetworkContextService:
     """One session. The sources, profiles and environment come from trusted setup."""
 
     def __init__(self, sources, catalogue=None, *, environment, enabled=True, limits=Limits(),
-                 clock=time.time, log=None, chance=random.random):
+                 clock=time.time, log=None, chance=random.random, memory=None):
         self._sources, self._catalogue = tuple(sources), catalogue or SemanticCatalogue()
         _environment(*environment)
         _require(self._sources and all(isinstance(s, DiscoverySource) for s in self._sources)
@@ -64,6 +66,7 @@ class NetworkContextService:
         self._environment, self._enabled = tuple(environment), enabled
         self._limits, self._clock, self._log = limits, clock, log or (lambda line: None)
         self._chance = chance    # spreads the readings of several orchestrators
+        self._memory, self._unstored = memory, False    # history only, never read for an answer
         self._found, self._reason, self._digest = None, None, None
         self._gaps = ()    # of the latest attempt
         self._last, self._since, self._away = None, {}, set()    # survive an outage
@@ -132,6 +135,11 @@ class NetworkContextService:
         if state == "unavailable" and self._last:
             doc["last_known"] = {"generation": self._last.generation,
                                  "age": round(max(self._clock() - self._last.created_at, 0), 1)}
+        if self._memory:
+            stored = self._memory.status()
+            waiting = found is not None and stored["digest"] != self._digest
+            doc["stored"] = {"state": "failed" if self._unstored else "waiting" if waiting else "ready",
+                             **stored}
         return doc
 
     # Readings
@@ -151,12 +159,27 @@ class NetworkContextService:
                 self.refreshing = False
                 self._first.set()
                 self._note()
+                await self._remember()
                 await self._rest()
         finally:
             self.refreshing, self._found, self._last, self._reason = False, None, None, "stopped"
             self._digest, self._gaps, self._changes = None, (), {}
             self._first.set()
             await self._close()
+
+    async def _remember(self):
+        """Add the context to the history. If that fails, the context itself is not affected."""
+        if self._memory is None or self._found is None:
+            return
+        try:
+            await asyncio.to_thread(self._memory.record, self._found)
+            failed = False
+        except (OSError, ValueError):
+            failed = True
+        if failed != self._unstored:
+            self._unstored = failed
+            self._log(json.dumps({"audit": "context", "at": self._clock(),
+                                  "stored": "failed" if failed else "ready"}, sort_keys=True))
 
     async def _rest(self):
         """Wait for the next reading, or for a request once the shortest pause is over."""
@@ -217,7 +240,8 @@ class NetworkContextService:
         now = self._clock()
         records = reconcile(self._last, CapabilityNormalizer().normalize(*answers), answers, now,
                             self._limits.remember)
-        records = self._catalogue.apply(records, now)
+        records = self._catalogue.apply(
+            records, now, self._memory.revoked if self._memory else ())
         # It is valid for as long as everything that is available in it.
         until = min(row.claim.until for name, rows in records.items() if name != "gaps"
                     for row in rows if row.claim.availability == "available")
@@ -262,7 +286,7 @@ def configure(document, *, clock=time.time, log=None, kinds=None):
     """
     needed = {"version", "environment", "sources"}
     _require(type(document) is dict and needed <= document.keys() <= needed | {
-                 "enabled", "domains", "profiles", "limits"}
+                 "enabled", "domains", "profiles", "limits", "store"}
              and type(document["version"]) is int and document["version"] == VERSION,
              "invalid context configuration")
     try:
@@ -283,9 +307,18 @@ def configure(document, *, clock=time.time, log=None, kinds=None):
                  "invalid profiles")
         catalogue = SemanticCatalogue.build(document.get("domains", []), [
             (read_file(p["path"], MAX_PROFILE), p["sha256"]) for p in profiles])
+        enabled, memory = document.get("enabled", True), None
+        if "store" in document:
+            options = dict(document["store"].items())
+            path = options.pop("path", None)
+            _require(options.keys() <= {"revisions", "keep"}, "invalid store")
+            if enabled:    # otherwise no file is touched
+                store = None if path is None else open_store(path)
+                memory = ContextMemory(tuple(place.values()), store, clock=clock, **options)
+                memory.approve(catalogue.profiles)
         return NetworkContextService(
             sources, catalogue, environment=tuple(place.values()),
-            enabled=document.get("enabled", True), clock=clock, log=log,
+            enabled=enabled, clock=clock, log=log, memory=memory,
             limits=replace(Limits(), **document.get("limits", {})))
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid context configuration") from exc

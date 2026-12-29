@@ -198,8 +198,11 @@ class SemanticCatalogue:
         registry = DomainRegistry(map(Domain.build, _list(domains)))
         return cls(Profile.read(raw, sha256, registry) for raw, sha256 in documents)
 
-    def apply(self, records, now):
-        """Return the records with relations and meanings, and with a gap for whatever did not fit."""
+    def apply(self, records, now, revoked=()):
+        """Return the records with relations and meanings, and with a gap for whatever did not fit.
+
+        revoked holds the digests of profiles that must not be used any more.
+        """
         known = {row.ref: row for rows in records.values() for row in rows if type(row) is not Gap}
         controllers = {c.name: c for c in records["controllers"]}
         relations, meanings, gaps = [], [], {(g.subject, g.reason) for g in records.get("gaps", ())}
@@ -210,6 +213,8 @@ class SemanticCatalogue:
             if ((controller.environment_type, controller.environment_id)
                     != (profile.environment_type, profile.environment_id)):
                 gaps.add((controller.ref, "profile-for-another-environment"))
+            elif profile.digest in revoked:
+                gaps.add((controller.ref, "profile-revoked"))
             elif not profile.claim.current(now):
                 gaps.add((controller.ref, "profile-not-valid-now"))
             else:

@@ -169,6 +169,7 @@ disagree give `conflict`. These gaps say what did not fit:
 | `description-of-another-version` | the operation's schema is not the one that was reviewed |
 | `profile-not-valid-now` | outside its validity, so the whole profile is ignored |
 | `profile-for-another-environment` | the controller belongs to another environment, so the same |
+| `profile-revoked` | the profile was revoked in the [history](#history), so the same |
 
 `purpose` and `constraint` are text for people. Nothing interprets them. A profile cannot
 approve, permit or start anything, and nothing is downloaded or run to read one.
@@ -187,7 +188,7 @@ keeps it up to date. The file must be readable by user 10001 and not writable by
  "limits": {"every": 20}}
 ```
 
-`domains`, `profiles` and `limits` may be left out. The container has no network by default, so
+`domains`, `profiles` and `limits` may be left out, and so may [`store`](#history). The container has no network by default, so
 join it to the controller's network in your own compose file, as for the
 [review loop](README.md#optional-review-loop). Without the variable, or with
 `"enabled": false`, nothing is asked. An invalid file stops the service with exit code 2.
@@ -406,4 +407,35 @@ the values occurred together, and nothing shows that one caused the other.
 The built-in methods are `agreement` (`agree` or `differ`) and `together`, which says only that there
 are matching samples. Reviewed code can pass more to `Correlator`. Configuration can only name them.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
+## History
+
+By default nothing about earlier contexts is kept, and no file is written. Add `store` to the
+configuration to remember them:
+
+```json
+"store": {"path": "/context-history", "revisions": 16, "keep": 2592000}
+```
+
+`path` is an existing directory only for this store, writable by user 10001, on a volume of your
+own. Without `path` the history stays in memory. `revisions` (16, at most 64) and `keep` (30 days, at
+most 366) limit it, and so does a total size of 16 MiB. The oldest go first.
+
+* **Revisions.** Each change of the content adds one, with the time it was first and last seen, the
+  number of differences and what was out of reach. The addresses of controllers and the names of
+  apps and nodes are part of it, measured values are not. It stays in this directory. Protect it
+  like other operating data.
+* **Profiles.** It notes which exact profiles were configured and when. `ContextMemory.revoke(sha256)`
+  bans one for good, also after a restart and after `delete()`. The next refresh of the context
+  leaves its descriptions out and says `profile-revoked`.
+
+**The past is never the present.** Everything is marked as unavailable and expired before it is
+stored. After a restart the service starts with no context and must discover the network again.
+`ContextMemory.revisions()` is for people and comparisons only.
+
+A store that is damaged, too large, of another version or of another environment is refused and
+left as it is. The service then stops with exit code 2. If storing fails later, the context goes
+on without it, and `stored` in the inspection says `failed`. Several processes can use one
+directory. To go back, remove `store` from the configuration. Goals, journals and memory
+references keep their own stores and formats.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py`.
