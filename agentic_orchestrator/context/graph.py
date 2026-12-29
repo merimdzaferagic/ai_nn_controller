@@ -100,6 +100,11 @@ class NetworkGraph:
         return self._bounded((e for e in self._edges.get(node, ()) if e.kind not in STRUCTURE
                               and (not kinds or e.kind in kinds)), limit)
 
+    def disputes(self, node, *kinds):
+        """Return the relations of a node that are not used because sources contradict each other."""
+        self._known(node, Node)
+        return tuple(e for e in self._disputed.get(node, ()) if not kinds or e.kind in kinds)
+
     def _others(self, wanted, kinds, limit):
         found = {e.target if e.source == wanted else e.source
                  for e in self._edges.get(wanted, ()) if e.kind in kinds}

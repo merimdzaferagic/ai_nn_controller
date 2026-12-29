@@ -361,4 +361,49 @@ mistaken for an empty answer.
 `MemoryGraphStore` keeps the newest snapshot and refuses an older one. Anything with the methods of
 `GraphStore` can replace it. There is no graph database.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
+## Putting samples side by side
+
+`context.correlation` answers a question such as "do these two values agree?" from qualified
+samples, or says why it cannot. A reviewed policy fixes everything that would otherwise be a guess:
+
+```json
+{"version": 1,
+ "units": [{"name": "W", "dimension": "power"}, {"name": "mW", "dimension": "power", "factor": 0.001}],
+ "policies": [{
+   "name": "dummy-levels", "method": "agreement", "options": {"tolerance": 0.5}, "window": 6, "max_age": 30,
+   "terms": [{"name": "here", "metric": "level", "unit": "W", "clock_error": 0.1},
+             {"name": "there", "metric": "level", "unit": "W", "clock_error": 0.1,
+              "relation": "link", "direction": "out"}]}]}
+```
+
+```python
+from agentic_orchestrator.context.correlation import Correlator, evidence
+
+answer = Correlator.read(text).correlate("dummy-levels", "node:lab:3", evidence(collector), net)
+print(answer.status, answer.outcome, answer.reason, answer.support, answer.links)
+```
+
+* **What is joined.** A term belongs to the node that is asked about or, with `relation`, to the one
+  node that a stated relation joins to it. Several such nodes are `ambiguous-link`, and none is
+  chosen. Equal names or numbers join nothing. If goals use other resource names, `resources`
+  maps them to nodes.
+* **Units** are converted only as registered and only within one dimension:
+  `value * factor + offset` is the value in the base unit. Names must match exactly. Give a
+  logarithmic unit such as `dBm` its own dimension.
+* **Time.** The samples of all terms and sources must certainly lie within `window` seconds,
+  including the stated `clock_error`. The newest set that does is used. If the errors leave it open,
+  the reason is `time-uncertain`.
+* **Samples** count once, even if they arrive twice. Expired, derived, twin or foreign samples and
+  those without a required `quality` do not count. `ignored` lists them with the reason.
+* **Contradictions.** If several sources report a term and differ by more than its `tolerance`, the
+  status is `conflict` and `conflicts` names the samples. Nothing is averaged and no source wins.
+  A policy can name one `source` instead.
+
+The status is `matched`, `conflict` or `unknown`. `support` and `links` name every sample and relation
+that the answer rests on, and it holds until `valid_until`. `means` is always `temporal-association`:
+the values occurred together, and nothing shows that one caused the other.
+
+The built-in methods are `agreement` (`agree` or `differ`) and `together`, which says only that there
+are matching samples. Reviewed code can pass more to `Correlator`. Configuration can only name them.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
