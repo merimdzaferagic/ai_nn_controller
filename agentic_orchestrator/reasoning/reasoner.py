@@ -148,6 +148,30 @@ class Meter:
         return {"symbolic": rows.pop("symbolic"), "measured": rows}
 
 
+# What a question rests on
+
+def standing(book, key, revision, environment, resource):
+    """Return the goal while this exact revision is the active one for its resource."""
+    view = book.inspect(key)
+    goal = view.goal
+    valid = (view.preferred_id == key and view.revision == revision
+             and goal.state == "active" and goal.scope == (environment, resource))
+    return goal if valid else None
+
+
+def recall(memory, environment, goal):
+    """Return the approved history of a goal. It is never evidence."""
+    if memory is None:
+        return ()
+    space = memory.space
+    age = min(MAX_AGE, goal.freshness_seconds)
+    rows = memory.retrieve(Query(
+        space.orchestrator, *environment, goal.record_id, goal.resource_id, age, 0, LIMIT))
+    return tuple(Past(r.event, r.decision, r.category, r.observed_at,
+                      min(r.valid_until, r.observed_at + age), r.confidence, r.provenance)
+                 for r in rows)
+
+
 # One session
 
 @dataclass(frozen=True, slots=True)
@@ -250,11 +274,7 @@ class Reasoner:
 
         The book withdraws an expired goal, and the deadline covers what happens later.
         """
-        view = self._book.inspect(key)
-        goal = view.goal
-        valid = (view.preferred_id == key and view.revision == revision
-                 and goal.state == "active" and goal.scope == (environment, resource))
-        return goal if valid else None
+        return standing(self._book, key, revision, environment, resource)
 
     def _build(self, key, revision, trigger, environment, readings, missing):
         now = self._now()
@@ -278,15 +298,7 @@ class Reasoner:
                                 self._allowance)
 
     def _history(self, environment, goal):
-        if self._memory is None:
-            return ()
-        space = self._memory.space
-        age = min(MAX_AGE, goal.freshness_seconds)
-        rows = self._memory.retrieve(Query(
-            space.orchestrator, *environment, goal.record_id, goal.resource_id, age, 0, LIMIT))
-        return tuple(Past(r.event, r.decision, r.category, r.observed_at,
-                          min(r.valid_until, r.observed_at + age), r.confidence, r.provenance)
-                     for r in rows)
+        return recall(self._memory, environment, goal)
 
     def _stands(self, request):
         """Say whether everything that the request states is still true."""

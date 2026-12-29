@@ -1784,7 +1784,7 @@ anything.
 | `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
-| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all, `refresh` keeps it up to date, `bindings` turns advertised metrics into qualified observations, `graph` answers questions about what is connected, `correlation` puts samples side by side that belong together, and `memory` with `storage` keeps an optional history, and `skill_selection` finds declared skills that fit a node | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all, `refresh` keeps it up to date, `bindings` turns advertised metrics into qualified observations, `graph` answers questions about what is connected, `correlation` puts samples side by side that belong together, and `memory` with `storage` keeps an optional history, and `skill_selection` finds declared skills that fit a node, and `builder` makes the small view for one turn | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |

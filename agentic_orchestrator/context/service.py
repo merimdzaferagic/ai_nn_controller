@@ -76,6 +76,7 @@ class NetworkContextService:
         self._wake = asyncio.Event()
         self._started = False
         self._first = asyncio.Event()
+        self._next = asyncio.Event()    # set after the current attempt, then replaced
         self._said = None
 
     # Read-only side
@@ -120,6 +121,14 @@ class NetworkContextService:
         """Wait for the first result, whatever it is, or for the end of this session."""
         await self._first.wait()
 
+    async def renewed(self):
+        """Ask for a new reading and wait for the end of the next attempt, whatever its result."""
+        if not self._enabled:
+            return
+        done = self._next
+        self.wake()
+        await done.wait()
+
     def status(self):
         """Describe this session without the addresses of controllers."""
         state = self.state
@@ -158,6 +167,7 @@ class NetworkContextService:
                 self._failures = self._failures + 1 if again else 0
                 self.refreshing = False
                 self._first.set()
+                self._turn()
                 self._note()
                 await self._remember()
                 await self._rest()
@@ -165,7 +175,12 @@ class NetworkContextService:
             self.refreshing, self._found, self._last, self._reason = False, None, None, "stopped"
             self._digest, self._gaps, self._changes = None, (), {}
             self._first.set()
+            self._turn()
             await self._close()
+
+    def _turn(self):
+        done, self._next = self._next, asyncio.Event()
+        done.set()
 
     async def _remember(self):
         """Add the context to the history. If that fails, the context itself is not affected."""

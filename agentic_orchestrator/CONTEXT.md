@@ -486,4 +486,52 @@ holds until its `valid_until` at most. It never repeats the text of a package, w
 cannot choose a handler. The note is advice for a person and permits nothing. Packages of format 1
 still take only a whole `gain` in dB that is valid for at most five seconds.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py`.
+## One turn
+
+A turn of reasoning gets a small view of the network and never the whole context. It holds the node
+of the goal and only what belongs to it: the readings of the review, the apps on this node with their
+metrics and operations, one step of stated relations, correlations, skills that fit and history.
+Nothing is sent anywhere by this part, and the messages of the existing reasoning do not change.
+
+```python
+from agentic_orchestrator.context.builder import ContextBuilder, Refused
+from agentic_orchestrator.reasoning.context import TurnContext
+
+turns = TurnContext(goals, context, collector, ContextBuilder.read(text), resources={"node:3": "node:lab:3"})
+turn = await turns.prepare(review)     # raises Refused, for example "stale-evidence"
+packet = turn.view.encode()
+...
+reason = turns.objection(turn)         # ask again before an answer counts. None means it still stands
+```
+
+`context` is a `NetworkContextService`, `collector` the one that gave the readings and `text`:
+
+```json
+{"version": 1,
+ "local": {"relations": ["served-through"], "max_bytes": 8192, "names": true},
+ "external": {"kinds": ["node", "evidence", "measurement"], "domains": ["dummy"], "max_bytes": 4096}}
+```
+
+* **Selection.** It follows fixed rules and gives the same bytes for the same facts. Other nodes,
+  their apps and unrelated domains are not in it. `relations` names the kinds of relations that
+  may be followed, and by default none is.
+* **Size.** `max_bytes` (8192, at most 65536) also bounds the tokens, as a token has at least one
+  byte. If the readings do not fit, there is no view. `left_out` counts everything else that did
+  not fit, and `per_kind` (16) limits each kind.
+* **Unknowns.** `unknown` says what is missing, contradictory or could not be read, for one entry or
+  for the whole view. Metrics that the goal needs come first there.
+* **IDs.** Entries have short IDs such as `m1`. `view.refs` says what they stand for and stays in this
+  process. Addresses, references and schema texts are never in a view.
+* **Names and words.** Names that apps chose are left out unless `names` is on, and then only
+  simple ones are shown. `texts` adds purposes and constraints from reviewed profiles.
+* **Outside.** `prepare(review, external=True)` needs a policy of its own that lists the domains it may
+  tell about. Without one the answer is `not-shared`. An unknown domain, or an app or metric of an
+  unlisted one, stays inside. The view names the kinds that it withholds. The ID of
+  the goal, its metrics and the readings are part of every view.
+
+`prepare` checks the goal, the readings and the context first. A context that ends within `margin`
+seconds (5) is renewed, for at most `wait` seconds (5). `objection` gives a reason if the goal, the
+readings, the history or anything that the view rests on has changed since. A change elsewhere in
+the network does not matter.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py`.
