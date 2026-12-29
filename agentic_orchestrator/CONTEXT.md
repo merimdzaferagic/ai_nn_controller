@@ -96,9 +96,14 @@ is how long the answer counts. `apps` and `nodes` can narrow what is looked at.
 `status` is `complete`, `partial` or `unavailable`. Every reason for less than complete is a
 `Gap`, such as `timeout`, `redirect`, `truncated`, `too-many-apps`, `invalid-schema` or
 `changed`. A fault in one app leaves the others usable. Without a usable list of apps there is
-no answer at all. `no-instance` means that the export is off, so a restart of the controller
-cannot be noticed and the answer is always partial. Limits are 64 apps, 256 tools, 64 nodes
-per app and 256 names per node.
+no answer at all. Limits are 64 apps, 256 tools, 64 nodes per app and 256 names per node.
+
+The list of apps is read again at the end. An app whose state differs then has no state and the gap
+`changed`, so it does not count as running. An app that is no longer listed is left out. Apps outside
+the configured scope do not matter. If the controller restarts during a reading, or stops showing its
+instance ID, the answer is `unavailable` with the gap `changed`, because everything read belongs to a
+run that may be gone. `no-instance` alone means that the export is off, so a restart of the controller
+cannot be noticed and the answer is always partial.
 
 The API has no login of its own, so the expected name proves nothing about who answered. It
 reports neither units, roles nor connections between nodes, and none are guessed.
@@ -253,6 +258,8 @@ if context.objections(basis):    # (reference, reason) pairs
 A basis covers the records, everything they need and what is said about them. The reasons are
 `gone`, `lost` (out of reach), `changed`, or `unavailable` for the whole context. An app that was
 removed and added again counts as changed. So does everything of a controller that restarted.
+If it restarts while it is read, its records are out of reach until a reading covers a single run.
+Other controllers stay usable.
 If a controller has no instance ID, a restart shows only as an interruption, so everything
 counts as changed after one. A restart between two readings can then go unnoticed, which is
 why such a context is always partial.
@@ -644,6 +651,8 @@ as in a profile. `effect` must be what a [reviewed profile](#domains-and-profile
 
 * Direct commands are never linked, whatever an entry says. `action` and `expires_at` belong to the
   guard, so a plan that fills them in is refused.
+* A step that leaves `node_id` open means the node of the goal. Any other value must be exactly that
+  node, also `0`. Otherwise the reason is `another-node`.
 * Steps that set different values for one operation, or expect different values of one metric, are
   all refused. Pass open recommendations as `others` to compare with them too.
 * A linked recommendation holds for `lifetime` seconds at most. `objection` gives a reason if the

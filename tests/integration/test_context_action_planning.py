@@ -11,6 +11,7 @@ from agentic_orchestrator.context.builder import ContextBuilder, ViewPolicy
 from agentic_orchestrator.context.contracts import Claim, Meaning
 from agentic_orchestrator.context.discovery import Tool
 from agentic_orchestrator.reasoning.context_reasoner import ContextAdvice, ContextReasoner
+from test_context_discovery import Stub as Controller, build as discovery
 from test_context_reasoner import Scripted, respond
 from test_context_refresh import EMPTY, app, run, seen
 from test_context_turns import NODE, Turn
@@ -200,6 +201,17 @@ def test_values_outside_the_approved_limits_are_refused(step, reason):
     outcome("abstained", reason, step)
 
 
+@pytest.mark.parametrize("own,node,status", [
+    (3, 3, "linked"), (3, None, "linked"), (3, 0, "abstained"), (3, 4, "abstained"),
+    (0, 0, "linked"), (0, None, "linked"), (0, 3, "abstained"), (0, 4, "abstained")])
+def test_node_zero_is_a_node_and_only_an_open_one_means_the_node_of_the_goal(own, node, status):
+    place = f"node:lab:{own}"
+    several = SCHEMA.replace('"enum":[3,4]', '"enum":[0,3,4]')
+    assert several != SCHEMA
+    outcome(status, None if status == "linked" else "another-node", {"node": node}, place=place,
+            entry={"target": target(node=own, resource=place)}, apps=(demo(several, nodes=("0", "3", "4")),))
+
+
 @pytest.mark.parametrize("changes", [
     {"environment": {"type": "physical", "id": "bench"}}, {"environment": {"type": "synthetic", "id": "other"}},
     {"controller": {"host": "b", "port": 80}}, {"controller": {"host": "a", "port": 81}}, {"resource": "node:lab:4"}])
@@ -305,6 +317,52 @@ def test_a_recommendation_is_checked_again_before_use():
         assert await go(goal) == "goal"
         assert [await go(schema), await go(effect), await go(elsewhere)] == ["context-changed", "context-changed", None]
     run(work())
+
+
+async def reading(found, states=("running", "running"), runs=("run-1", "run-1")):
+    """Read an app through the real discovery. Its state and the controller's run may change meanwhile."""
+    tools = [{"name": t.name, "inputSchema": json.loads(t.schema)} for t in found.tools]
+    lists = [{"apps": [{"name": found.name, "state": state}], "total": 1} for state in states]
+    pages = {"/mcp/": {"name": "aic-controller", "version": "1.0.0", "stats": {"total_tools": len(tools)}},
+             "/apps": lambda count: lists[count - 1], "/observations?limit=1": lambda count: {"instance": runs[count - 1]},
+             f"/apps/{found.name}/info": {"app_name": found.name, "cell_ids": [int(n) for n in found.nodes], "control_functions": {},
+                                          "read_measurements": {n: list(names) for n, names in found.reads}},
+             f"/mcp/tools/{found.name}": {"app": found.name, "tools": tools, "count": len(tools)},
+             **{f"/mcp/schema/{t.name}": {**doc, "app": found.name, "type": t.type} for t, doc in zip(found.tools, tools)}}
+    async with Controller() as stub:
+        stub.pages = pages
+        answer = await discovery(stub.origin).discover()
+    return replace(answer, controller=replace(answer.controller, origin="http://a"))
+
+
+def test_a_controller_that_restarts_while_it_is_read_supports_no_recommendation():
+    async def work(w):
+        await w.see(await reading(demo()), after=0)
+        assert w.service.state == "ready"
+        found, = await w.recommend()
+        planner, advice = w.desk(), w.advice
+        assert found.status == "linked" and planner.objection(found) is None
+        await w.see(await reading(demo(), runs=("run-1", "run-2")), after=0)
+        assert planner.objection(found) == "context-changed"
+        assert [(r.status, r.reason) for r in planner.recommend(advice)] == [("abstained", "context-changed")]
+        assert (await w.session(w.review)).response is None
+        await w.see(await reading(demo(), runs=("run-2", "run-2")), after=0)
+        assert planner.objection(found) == "context-changed"    # it belongs to the earlier run
+        assert [r.status for r in await w.recommend()] == ["linked"]
+    scenario(work, partial=True)
+
+
+@pytest.mark.parametrize("states", [("running", "stopped"), ("stopped", "running")])
+def test_an_app_whose_state_changes_while_it_is_read_does_not_count_as_running(states):
+    async def work(w):
+        entry = w.entry()
+        await w.see(await reading(demo(), states), after=0)
+        found, = await w.recommend(entry)
+        assert (found.status, found.reason, found.action) == ("advisory", "not-running", None)
+        assert ("application-running", False) in found.prerequisites
+        await w.see(await reading(demo()), after=0)
+        assert [r.status for r in await w.recommend(entry)] == ["linked"]
+    scenario(work, partial=True)
 
 
 def test_a_changed_copy_or_another_mapping_does_not_stand():

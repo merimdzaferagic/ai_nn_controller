@@ -7,7 +7,7 @@ such as a tool's description, is dropped here.
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import time
 from typing import Protocol, runtime_checkable
@@ -168,13 +168,16 @@ class ControllerDiscovery:
                         break
                     apps[name] = App(name, state)
                 await self._details(apps, gaps)
-                if (await self._listing()).keys() != listed.keys() or (
-                        instance and await self._instance(gaps, me) != instance):
+                self._compare(listed, await self._listing(), apps, gaps, me)
+                # Last of all, so it covers everything above. Also asked if the list has changed.
+                ended = instance is not None and await self._instance(gaps, me) != instance
+                if ended:
                     gaps.add((me, "changed"))
                 if self._scope.apps is None and not gaps - {(me, "no-instance")}:
                     if sum(len(app.tools) for app in apps.values()) != total:
                         gaps.add((me, "unlisted-tools"))
-            status = "partial" if gaps else "complete"
+            # What was read from a run that has ended describes nothing that is there now.
+            status = "unavailable" if ended else "partial" if gaps else "complete"
         except TimeoutError:
             gaps.add((me, "timeout"))
             status = "partial" if apps else "unavailable"
@@ -222,6 +225,18 @@ class ControllerDiscovery:
             found[name] = state if type(state) is str and _ID.fullmatch(state) else None
         _require(doc["total"] == len(doc["apps"]), "truncated list of apps")
         return found
+
+    def _compare(self, before, after, apps, gaps, me):
+        """Keep only what two lists of one reading agree on. Apps outside the scope do not matter."""
+        scope = self._scope.apps
+        if any(scope is None or name in scope for name in before.keys() ^ after.keys()):
+            gaps.add((me, "changed"))
+        for name, app in list(apps.items()):
+            if name not in after:
+                del apps[name]
+            elif after[name] != before[name]:
+                apps[name] = replace(app, state=None)
+                gaps.add((ref("application", self.name, name), "changed"))
 
     async def _details(self, apps, gaps):
         """Replace each app by its description. A failure concerns only that app."""
