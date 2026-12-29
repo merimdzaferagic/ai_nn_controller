@@ -352,6 +352,19 @@ def test_a_controller_that_restarts_while_it_is_read_supports_no_recommendation(
     scenario(work, partial=True)
 
 
+@pytest.mark.parametrize("states", [("running", "stopped"), ("stopped", "running")])
+def test_an_app_whose_state_changes_while_it_is_read_does_not_count_as_running(states):
+    async def work(w):
+        entry = w.entry()
+        await w.see(await reading(demo(), states), after=0)
+        found, = await w.recommend(entry)
+        assert (found.status, found.reason, found.action) == ("advisory", "not-running", None)
+        assert ("application-running", False) in found.prerequisites
+        await w.see(await reading(demo()), after=0)
+        assert [r.status for r in await w.recommend(entry)] == ["linked"]
+    scenario(work, partial=True)
+
+
 def test_a_changed_copy_or_another_mapping_does_not_stand():
     async def work(w):
         found, = await w.recommend()

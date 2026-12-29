@@ -222,6 +222,34 @@ def test_nothing_is_kept_from_a_run_that_ended_while_reading(second, apps):
     assert ("controller:lab", "changed") in gaps(found) and {subject for subject, _ in gaps(found)} == {"controller:lab"}
 
 
+@pytest.mark.parametrize("first,second", [("running", "stopped"), ("stopped", "running"), ("running", None), (None, "running")])
+def test_a_state_that_changes_while_reading_is_unknown(first, second):
+    pages = Stub.world(info("Demo"), info("Fine"))
+    pages["/apps"] = then(listing(Demo=first, Fine="running"), listing(Demo=second, Fine="running"))
+    found = run(Stub(**pages))
+    assert found.status == "partial" and gaps(found) == {("application:lab:Demo", "changed")}
+    assert [(a.name, a.state, a.nodes, len(a.tools)) for a in found.apps] == [
+        ("Demo", None, ("3",), 1), ("Fine", "running", ("3",), 1)]
+
+
+def test_an_app_that_disappears_while_reading_is_left_out():
+    pages = Stub.world(info("Demo"), info("Fine"))
+    pages["/apps"] = then(listing(Demo="running", Fine="running"), listing(Fine="running"))
+    found = run(Stub(**pages))
+    assert found.status == "partial" and gaps(found) == {("controller:lab", "changed")}
+    assert [(a.name, a.state) for a in found.apps] == [("Fine", "running")]
+
+
+@pytest.mark.parametrize("second", [
+    listing(Demo="running", Other="stopped"), listing(Demo="running"), listing(Demo="running", Other="running", Late="running")])
+def test_a_change_outside_the_scope_does_not_matter(second):
+    pages = Stub.world(info("Demo"), info("Other"))
+    pages["/apps"] = then(listing(Demo="running", Other="running"), second)
+    found = run(Stub(**pages), apps=["Demo"])
+    assert (found.status, found.gaps) == ("complete", ())
+    assert [(a.name, a.state) for a in found.apps] == [("Demo", "running")]
+
+
 # No answer
 
 @pytest.mark.parametrize("changes,reason", [
