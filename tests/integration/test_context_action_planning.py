@@ -11,6 +11,7 @@ from agentic_orchestrator.context.builder import ContextBuilder, ViewPolicy
 from agentic_orchestrator.context.contracts import Claim, Meaning
 from agentic_orchestrator.context.discovery import Tool
 from agentic_orchestrator.reasoning.context_reasoner import ContextAdvice, ContextReasoner
+from test_context_discovery import Stub as Controller, build as discovery
 from test_context_reasoner import Scripted, respond
 from test_context_refresh import EMPTY, app, run, seen
 from test_context_turns import NODE, Turn
@@ -316,6 +317,39 @@ def test_a_recommendation_is_checked_again_before_use():
         assert await go(goal) == "goal"
         assert [await go(schema), await go(effect), await go(elsewhere)] == ["context-changed", "context-changed", None]
     run(work())
+
+
+async def reading(found, states=("running", "running"), runs=("run-1", "run-1")):
+    """Read an app through the real discovery. Its state and the controller's run may change meanwhile."""
+    tools = [{"name": t.name, "inputSchema": json.loads(t.schema)} for t in found.tools]
+    lists = [{"apps": [{"name": found.name, "state": state}], "total": 1} for state in states]
+    pages = {"/mcp/": {"name": "aic-controller", "version": "1.0.0", "stats": {"total_tools": len(tools)}},
+             "/apps": lambda count: lists[count - 1], "/observations?limit=1": lambda count: {"instance": runs[count - 1]},
+             f"/apps/{found.name}/info": {"app_name": found.name, "cell_ids": [int(n) for n in found.nodes], "control_functions": {},
+                                          "read_measurements": {n: list(names) for n, names in found.reads}},
+             f"/mcp/tools/{found.name}": {"app": found.name, "tools": tools, "count": len(tools)},
+             **{f"/mcp/schema/{t.name}": {**doc, "app": found.name, "type": t.type} for t, doc in zip(found.tools, tools)}}
+    async with Controller() as stub:
+        stub.pages = pages
+        answer = await discovery(stub.origin).discover()
+    return replace(answer, controller=replace(answer.controller, origin="http://a"))
+
+
+def test_a_controller_that_restarts_while_it_is_read_supports_no_recommendation():
+    async def work(w):
+        await w.see(await reading(demo()), after=0)
+        assert w.service.state == "ready"
+        found, = await w.recommend()
+        planner, advice = w.desk(), w.advice
+        assert found.status == "linked" and planner.objection(found) is None
+        await w.see(await reading(demo(), runs=("run-1", "run-2")), after=0)
+        assert planner.objection(found) == "context-changed"
+        assert [(r.status, r.reason) for r in planner.recommend(advice)] == [("abstained", "context-changed")]
+        assert (await w.session(w.review)).response is None
+        await w.see(await reading(demo(), runs=("run-2", "run-2")), after=0)
+        assert planner.objection(found) == "context-changed"    # it belongs to the earlier run
+        assert [r.status for r in await w.recommend()] == ["linked"]
+    scenario(work, partial=True)
 
 
 def test_a_changed_copy_or_another_mapping_does_not_stand():

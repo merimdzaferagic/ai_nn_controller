@@ -96,7 +96,9 @@ is how long the answer counts. `apps` and `nodes` can narrow what is looked at.
 `status` is `complete`, `partial` or `unavailable`. Every reason for less than complete is a
 `Gap`, such as `timeout`, `redirect`, `truncated`, `too-many-apps`, `invalid-schema` or
 `changed`. A fault in one app leaves the others usable. Without a usable list of apps there is
-no answer at all. `no-instance` means that the export is off, so a restart of the controller
+no answer at all. If the controller restarts during a reading, or stops showing its instance ID, the
+answer is `unavailable` with the gap `changed`, because everything read belongs to a run that may be
+gone. `no-instance` means that the export is off, so a restart of the controller
 cannot be noticed and the answer is always partial. Limits are 64 apps, 256 tools, 64 nodes
 per app and 256 names per node.
 
@@ -253,6 +255,8 @@ if context.objections(basis):    # (reference, reason) pairs
 A basis covers the records, everything they need and what is said about them. The reasons are
 `gone`, `lost` (out of reach), `changed`, or `unavailable` for the whole context. An app that was
 removed and added again counts as changed. So does everything of a controller that restarted.
+If it restarts while it is read, its records are out of reach until a reading covers a single run.
+Other controllers stay usable.
 If a controller has no instance ID, a restart shows only as an interruption, so everything
 counts as changed after one. A restart between two readings can then go unnoticed, which is
 why such a context is always partial.

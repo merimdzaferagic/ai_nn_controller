@@ -17,11 +17,12 @@ from agentic_orchestrator.context import bindings as b
 from agentic_orchestrator.context.discovery import App, Tool
 from agentic_orchestrator.context.registry import DiscoveryRegistry, controller_discovery
 from agentic_orchestrator.context.semantics import SemanticCatalogue
-from agentic_orchestrator.context.service import NetworkContextService
+from agentic_orchestrator.context.service import NetworkContextService, configure
 from agentic_orchestrator.observation.metrics import MetricObservation, NoSample, Resource
 from agentic_orchestrator.observation.rest import rest_sources
 from agentic_orchestrator.observation.sources import Selection
 from test_context_refresh import DOWN, EMPTY, World, run, seen
+from test_context_service import Clock, stop, world
 from test_rest_observations import Stub, reply, row
 
 
@@ -335,6 +336,56 @@ def test_the_collector_is_withdrawn_as_soon_as_the_context_no_longer_supports_it
             await w.see(w.answer(stub, app(n3=("level",)), run="run-3"))
             await w.binder.update()
             assert w.binder.collector is not None
+    run(go())
+
+
+def test_a_controller_that_restarts_while_it_is_read_is_not_bound_until_a_coherent_reading():
+    """The real discovery and service, with two controllers. Only one of them restarts."""
+    async def go():
+        runs = {"lab": ["run-1"], "other": ["run-1"]}    # what the two checks of one reading see in turn
+
+        def instance(name):
+            return lambda count: {"instance": runs[name][(count - 1) % len(runs[name])]}
+
+        async with (world(**{"/observations?limit=1": instance("lab")}) as lab,
+                    world(**{"/observations?limit=1": instance("other")}) as other):
+            clock, origins = Clock(), {"lab": lab.origin, "other": other.origin}
+            context = configure({
+                "version": 1, "environment": {"type": "synthetic", "id": "bench"}, "limits": {"retry": 0.05, "attempts": 100},
+                "sources": [{"type": "controller", "options": {"name": n, "origin": o}} for n, o in origins.items()]}, clock=clock)
+            rules = readers(rule(), rule(source_id="other-levels", controller="other"))
+            binder = b.ObservationBinder(context, rules, rest_sources(list(origins.values())), clock=clock)
+
+            async def until(state):
+                async with asyncio.timeout(5):
+                    await context.renewed()
+                    while context.state != state:
+                        await context.renewed()
+
+            def bound():
+                return {x.place.resource for x in binder.bindings}
+
+            task = asyncio.create_task(context.run())
+            await until("ready")
+            await binder.update()
+            assert bound() == {"node:lab:3", "node:other:3"}
+            before, kept = context.basis("measurement:lab:Demo:3:level"), context.basis("measurement:other:Demo:3:level")
+
+            runs["lab"] = ["run-1", "run-2"]
+            await until("partial")
+            assert binder.collector is None    # even before the next update
+            await binder.update()
+            assert bound() == {"node:other:3"}
+            assert ("measurement:lab:Demo:3:level", "lost") in context.objections(before, partial=True)
+            assert context.objections(kept, partial=True) == ()
+
+            runs["lab"] = ["run-2"]
+            await until("ready")
+            await binder.update()
+            assert bound() == {"node:lab:3", "node:other:3"}
+            assert {reason for _, reason in context.objections(before)} == {"changed"} and context.objections(kept) == ()
+            await binder.close()
+            await stop(task)
     run(go())
 
 

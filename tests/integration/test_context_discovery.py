@@ -197,13 +197,29 @@ def test_too_many_apps_or_tools_keep_a_repeatable_first_part(monkeypatch):
     assert gaps(found) == {("application:lab:Demo", "too-many-tools")}
 
 
-@pytest.mark.parametrize("path,second", [
-    ("/apps", Stub.world(info("Demo"), info("Late"))["/apps"]),
-    ("/observations?limit=1", {"instance": "another"})])
-def test_a_change_while_reading_is_noticed(path, second):
-    first = Stub.world()[path]
-    found = run(Stub(**{path: lambda count: first if count == 1 else second}))
+def then(first, second):
+    """Answer the first request with one page and every later one with another."""
+    return lambda count: first if count == 1 else second
+
+
+def listing(**states):
+    return {"apps": [{"name": name, "state": state} for name, state in states.items()], "total": len(states)}
+
+
+def test_an_app_that_appears_while_reading_is_noticed():
+    found = run(Stub(**{"/apps": then(listing(Demo="running"), listing(Demo="running", Late="running"))}))
     assert found.status == "partial" and gaps(found) == {("controller:lab", "changed")}
+    assert [(a.name, a.state) for a in found.apps] == [("Demo", "running")]
+
+
+@pytest.mark.parametrize("second", [{"instance": "another"}, 404, 503])
+@pytest.mark.parametrize("apps", [listing(Demo="running"), listing(Demo="running", Late="running"), listing()])
+def test_nothing_is_kept_from_a_run_that_ended_while_reading(second, apps):
+    """What was read belongs to a run that is gone, also if the list of apps changed with it."""
+    found = run(Stub(**{"/observations?limit=1": then({"instance": INSTANCE}, second),
+                        "/apps": then(listing(Demo="running"), apps)}))
+    assert (found.status, found.apps, found.controller.claim.availability) == ("unavailable", (), "unavailable")
+    assert ("controller:lab", "changed") in gaps(found) and {subject for subject, _ in gaps(found)} == {"controller:lab"}
 
 
 # No answer

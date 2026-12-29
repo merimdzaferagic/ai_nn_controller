@@ -168,13 +168,17 @@ class ControllerDiscovery:
                         break
                     apps[name] = App(name, state)
                 await self._details(apps, gaps)
-                if (await self._listing()).keys() != listed.keys() or (
-                        instance and await self._instance(gaps, me) != instance):
+                if (await self._listing()).keys() != listed.keys():
+                    gaps.add((me, "changed"))
+                # Last of all, so it covers everything above. Also asked if the list has changed.
+                ended = instance is not None and await self._instance(gaps, me) != instance
+                if ended:
                     gaps.add((me, "changed"))
                 if self._scope.apps is None and not gaps - {(me, "no-instance")}:
                     if sum(len(app.tools) for app in apps.values()) != total:
                         gaps.add((me, "unlisted-tools"))
-            status = "partial" if gaps else "complete"
+            # What was read from a run that has ended describes nothing that is there now.
+            status = "unavailable" if ended else "partial" if gaps else "complete"
         except TimeoutError:
             gaps.add((me, "timeout"))
             status = "partial" if apps else "unavailable"
