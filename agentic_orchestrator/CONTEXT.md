@@ -103,4 +103,30 @@ per app and 256 names per node.
 The API has no login of its own, so the expected name proves nothing about who answered. It
 reports neither units, roles nor connections between nodes, and none are guessed.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/integration/test_context_discovery.py`.
+## Kinds of tools
+
+`context.normalization.CapabilityNormalizer().normalize(found)` turns discoveries into the
+records of a snapshot. Every tool gets a kind:
+
+| Kind | Tools |
+|---|---|
+| `read` | the generated measurement tool |
+| `inspection` | the generated tools for state, command results and jobs |
+| `operation` | methods that an app offers as agent controlled |
+| `command` | direct commands, and the tool that starts or stops an app |
+| `unknown` | everything else |
+
+The controller's label, the exact name and, for generated readers, the exact schema must
+agree. If they do not, the kind is `unknown` and a gap says why, for example
+`name-collision`, `changed-schema` or `unknown-type`. `missing-tool` means that an app should
+have a generated tool that is not listed, which happens when two tools share a name. Text in
+a schema or description is never read as an instruction and never changes a kind.
+
+`consultable(operation)` is true for `read` and `inspection`. It means that the tool only
+looks. A kind is no permission: the separate guard keeps its own rules and does not use this.
+
+`inputs(operation)` returns the name, type, range, choices and need of each input. It reads
+flat schemas of numbers, integers, booleans and strings. Any other schema is unsupported as a
+whole, with a reason. The exact schema stays in the record.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/integration/test_context_discovery.py`.

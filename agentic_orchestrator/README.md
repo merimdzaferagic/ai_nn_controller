@@ -1775,7 +1775,7 @@ anything.
 | `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
-| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |
