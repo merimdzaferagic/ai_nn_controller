@@ -1767,7 +1767,8 @@ still stands. The controller's API has no login, so read
 
 The service can find out which apps, nodes and tools a controller exposes, and keep that up to
 date. This is off unless `AGENTIC_NETWORK_CONTEXT` names a configuration file. It sends only `GET` requests,
-delays nothing and permits nothing. See [Network context](CONTEXT.md#in-the-service).
+delays nothing and permits nothing. See [Network context](CONTEXT.md#in-the-service). The review loop uses it only with
+`AGENTIC_CONTEXT_REVIEWS`. [CONTEXT_EXAMPLE.md](CONTEXT_EXAMPLE.md) runs everything together with DUMMY data.
 
 ## Package layout and earlier import paths
 
@@ -1777,7 +1778,7 @@ anything.
 
 | Package | Contents | In the service image |
 |---|---|---|
-| `runtime` | `Service`, its configuration and backend selection, `coordinator` | yes |
+| `runtime` | `Service`, its configuration and backend selection, `coordinator`, and `context_reviews`, which lets it [ask with the network context](CONTEXT.md#in-the-review-loop) | yes |
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |

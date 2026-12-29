@@ -82,6 +82,10 @@ class NetworkContextService:
     # Read-only side
 
     @property
+    def environment(self):
+        return self._environment
+
+    @property
     def state(self):
         """Say whether the context is usable now. An expired one is not."""
         if not self._enabled:

@@ -9,13 +9,14 @@ COPY --chmod=0444 reasoning/providers/__init__.py reasoning/providers/configurat
 COPY --chmod=0444 workflows/__init__.py workflows/skills.py workflows/dummy_skill.py /agentic_orchestrator/workflows/
 COPY --chmod=0444 twin_adapter/__init__.py twin_adapter/twin.py twin_adapter/simulation.py /agentic_orchestrator/twin_adapter/
 COPY --chmod=0444 context/__init__.py context/action_handoff.py context/action_planning.py context/bindings.py context/builder.py context/consultation.py context/contracts.py context/correlation.py context/discovery.py context/feedback.py context/graph.py context/memory.py context/normalization.py context/refresh.py context/registry.py context/semantics.py context/service.py context/skill_selection.py context/storage.py /agentic_orchestrator/context/
-COPY --chmod=0444 runtime/__init__.py runtime/actions.py runtime/composition.py runtime/coordinator.py runtime/decisions.py runtime/feedback.py runtime/service.py /agentic_orchestrator/runtime/
+COPY --chmod=0444 runtime/__init__.py runtime/actions.py runtime/composition.py runtime/context_reviews.py runtime/coordinator.py runtime/decisions.py runtime/feedback.py runtime/service.py /agentic_orchestrator/runtime/
 # Earlier import paths for the modules above.
 COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py scheduler.py skills.py dummy_skill.py twin.py /agentic_orchestrator/
 # Keep the original in-image import path and initialize empty named volumes.
 RUN chmod 0555 /agentic_orchestrator /agentic_orchestrator/*/ /agentic_orchestrator/*/*/ \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
-    && mkdir /state /journal /run/actions && chown 10001:10001 /state /journal /run/actions \
-    && chmod 0700 /state /journal /run/actions
+    && mkdir /state /journal /context-feedback /run/actions \
+    && chown 10001:10001 /state /journal /context-feedback /run/actions \
+    && chmod 0700 /state /journal /context-feedback /run/actions
 USER 10001:10001
 ENTRYPOINT ["python", "-I", "-S", "/main.py"]

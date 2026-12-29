@@ -538,7 +538,8 @@ the network does not matter.
 
 A session can ask a provider about such a view. It uses version 2 of the
 [reasoning messages](README.md#structured-reasoning). Version 1 is unchanged, and a provider of one
-version cannot be used in a session of the other. The review loop does not use this session yet.
+version cannot be used in a session of the other. The review loop
+uses it only if you [configure that](#in-the-review-loop).
 
 ```python
 from agentic_orchestrator.reasoning.context_reasoner import ContextRegistry
@@ -718,4 +719,46 @@ trusted code. Values, readings and the provider's words are not kept.
 By default the last 256 episodes are kept for 7 days. An episode goes when its run leaves the journal.
 `export()` returns everything as JSON, and `delete()` removes it.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py tests/integration/test_context_action_handoff.py tests/integration/test_context_feedback.py`.
+## In the review loop
+
+Name a file in `AGENTIC_CONTEXT_REVIEWS`, and set `"adviser": "context"` in the file of the
+[review loop](README.md#optional-review-loop), to let the loop use all of this. It also needs
+`AGENTIC_NETWORK_CONTEXT`. [CONTEXT_EXAMPLE.md](CONTEXT_EXAMPLE.md) runs a complete example.
+
+| Field | Meaning |
+|---|---|
+| `version` | 1 |
+| `rules` | the [rules](#from-advertised-metrics-to-observations) for observations. Each need of the loop must have one. |
+| `views` | what [one turn](#one-turn) may see |
+| `partial` | also use a context with gaps, by default no |
+| `correlations` | the [policies](#putting-samples-side-by-side), all applied to every turn |
+| `skills` | the [declarations](#skills-that-fit). Trusted code must pass a factory for each. |
+| `request` | the `source_id` of each rule whose metrics a provider may [ask for](#asking-for-more) |
+| `reasoning` | as in [Asking with the context](#asking-with-the-context), by default the local rule |
+| `actions` | the reviewed [actions](#from-a-plan-to-a-recommendation) |
+| `feedback` | `path`, `episodes` and `keep` for [what came of it](#what-came-of-it). `"history": true` shows verified outcomes to later turns. It needs the loop's `journal`. |
+| `limits` | `every` (1), the seconds between two readings, `wait` (2) for one request, and those of a [consultation](#asking-for-more) |
+
+* **The loop keeps its own part.** Its sources, reviewer, journal and actions work as before. The reviewer and an
+  action request see only the loop's readings and never an answer of a provider. This part reads the same
+  controllers again and no others.
+* **A goal names a node of the context**, for example `node:lab:3`. Use this name in the loop's sources and needs
+  too.
+* **A plan counts as `review`** for the loop. The recommendation stands next to the result as `context`, in the
+  inspection with the provider's words and in the log without them.
+* **It fails closed.** Without a context or fresh evidence there is no advice, and the loop tries again later.
+  If the feedback cannot be written, the review stands and `noted` is `failed`. With `history`, a store that
+  cannot be read means that there is no advice.
+* **Models** come from `AGENTIC_MODEL_PROVIDERS`, in the same format as for the loop alone.
+* **Restart.** Goals, journal and feedback stay. Open recommendations are forgotten, and the budget starts again.
+
+Skills are code, so configuration alone cannot add one. Start the service from trusted code:
+
+```python
+from agentic_orchestrator.runtime.service import Service
+
+# A factory gets a SkillSelector for this skill and a function that returns the current context.
+Service(os.environ, skills={"dummy-gain-check": build_consultant}).run()
+```
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py tests/integration/test_context_action_handoff.py tests/integration/test_context_feedback.py tests/integration/test_context_reviews.py tests/integration/test_context_example.py`.

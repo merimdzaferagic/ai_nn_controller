@@ -75,7 +75,10 @@ before you name your own app in the guard's configuration.
 Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
 Their earlier import paths at the repository root still work.
 The [network context](agentic_orchestrator/CONTEXT.md) records what is known about the network. It is
-data and permits nothing.
+data and permits nothing. The review loop can use it if
+[configured](agentic_orchestrator/CONTEXT.md#in-the-review-loop). The
+[context example](agentic_orchestrator/CONTEXT_EXAMPLE.md) runs everything together with two example apps and
+sends no command.
 
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
 is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
@@ -123,6 +126,7 @@ The extension rules above still apply.
 │   ├── assurance/                 ← Independent offline shadow review
 │   ├── dummy_exercise/            ← Offline dummy application, receipts and lifecycle
 │   ├── dummy_twin/, shadow_example/  ← Dummy twin and the complete shadow example
+│   ├── context_example/           ← The complete example with the network context
 │   ├── guarded/                   ← Optional guard in its own image; runs one approved action
 │   └── *.py                       ← main.py, plus earlier import paths
 ├── shadow_admission.py, guarded_dummy.py, dummy_reconciliation.py,

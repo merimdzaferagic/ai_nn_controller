@@ -75,6 +75,16 @@ class Consultation:
     authorized: bool = field(default=False, init=False)
 
 
+def decision(found):
+    """Return what the review loop understands, or raise NoAdvice. A plan is something to review."""
+    if found.advice is None:
+        raise NoAdvice(found.reason)
+    if found.reason == "uncertain":
+        return "abstain"
+    chosen = found.advice.response.decision
+    return "review" if chosen == "plan" else chosen
+
+
 class Mediator:
     """Decides about requests and carries out the allowed ones.
 
@@ -225,14 +235,8 @@ class ContextConsultation:
         return Consultation(reason, advice, tuple(work.rounds))
 
     async def adviser(self, review):
-        """Serve the review loop, which knows no plans. A plan is something to review."""
-        found = await self(review)
-        if found.advice is None:
-            raise NoAdvice(found.reason)
-        if found.reason == "uncertain":
-            return "abstain"
-        decision = found.advice.response.decision
-        return "review" if decision == "plan" else decision
+        """Serve the review loop, which knows no plans."""
+        return decision(await self(review))
 
     async def _run(self, work):
         for turn in range(self._limits.rounds):
