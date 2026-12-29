@@ -2,7 +2,7 @@
 
 The `context` package describes the network that an orchestrator watches: controllers, apps,
 nodes, the metrics and operations that apps expose, and stated relationships. It is optional
-and nothing loads it by default. It never permits, calls or sends anything.
+and off by default. It never permits anything, calls a tool or sends a command.
 
 ## Records
 
@@ -173,4 +173,49 @@ disagree give `conflict`. These gaps say what did not fit:
 `purpose` and `constraint` are text for people. Nothing interprets them. A profile cannot
 approve, permit or start anything, and nothing is downloaded or run to read one.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py`.
+## At the start of the service
+
+Name a file in `AGENTIC_NETWORK_CONTEXT` and the service builds the context by itself. The
+file must be readable by user 10001 and not writable by its group or others:
+
+```json
+{"version": 1,
+ "environment": {"type": "synthetic", "id": "bench"},
+ "sources": [{"type": "controller", "options": {"name": "lab", "origin": "http://aic_server:8000"}}],
+ "domains": [{"name": "dummy-transport", "roles": ["relay"]}],
+ "profiles": [{"path": "/config/dummy_profile.json", "sha256": "<the reviewed SHA-256>"}],
+ "limits": {"attempts": 5, "retry": 2}}
+```
+
+`domains`, `profiles` and `limits` may be left out. The container has no network by default, so
+join it to the controller's network in your own compose file, as for the
+[review loop](README.md#optional-review-loop). Without the variable, or with
+`"enabled": false`, nothing is asked. An invalid file stops the service with exit code 2.
+Changes to the file apply after a restart.
+
+| State | Meaning |
+|---|---|
+| `disabled` | switched off with `"enabled": false` |
+| `initializing` | no result yet |
+| `ready` | complete and still valid |
+| `partial` | usable, but with gaps that a reader must look at |
+| `unavailable` | no result, or one that has expired |
+
+The bootstrap runs beside the rest of the service. Goals, reviews and shutdown never wait for
+it, and a failure stays inside it. If a controller does not answer, it is tried `attempts`
+times, `retry` seconds apart. One attempt takes at most `wait` (30) seconds. After that the
+result stays as it is until it expires, 60 seconds after discovery unless `lifetime` says
+otherwise. Then the state is `unavailable`.
+
+With `AGENTIC_INSPECTION=true` the snapshot has a `context` field with the state, counts and
+gaps. Each change of the result is one log line marked `"audit": "context"`. Neither contains
+addresses or text from a controller.
+
+In code, `NetworkContextService.snapshot()` returns the context only while it is `ready`, and
+`snapshot(partial=True)` also accepts a partial one. Otherwise the answer is `None` and a
+caller that needs the context should abstain. `await first()` waits for the first result.
+
+A source counts only for the controller that it is named after, in the configured environment
+and at the current time. If any source breaks this, there is no context at all.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py`.

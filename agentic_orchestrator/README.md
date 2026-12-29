@@ -1760,6 +1760,12 @@ one open request at a time, for `lifetime` seconds. The guard uses `path` to ask
 still stands. The controller's API has no login, so read
 [Before you connect real equipment](GUARDED.md#before-you-connect-real-equipment) first.
 
+## Optional network context
+
+At its start the service can find out which apps, nodes and tools a controller exposes. This is
+off unless `AGENTIC_NETWORK_CONTEXT` names a configuration file. It sends only `GET` requests,
+delays nothing and permits nothing. See [Network context](CONTEXT.md#at-the-start-of-the-service).
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
@@ -1775,7 +1781,7 @@ anything.
 | `reasoning` | `scheduler`, `policies`, `planner` | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
-| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all at the start | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |
