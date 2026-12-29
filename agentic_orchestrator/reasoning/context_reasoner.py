@@ -69,6 +69,10 @@ class ContextReasoner(Reasoner):
         self._turns, self._open = turns, {}
 
     @property
+    def turns(self):
+        return self._turns
+
+    @property
     def longest(self):
         return len(self._providers) * (self._timeout + self._turns.wait)
 
@@ -76,13 +80,15 @@ class ContextReasoner(Reasoner):
         """Refuse. The earlier scheduler cannot carry what this session says."""
         raise TypeError("a session with context cannot serve the earlier scheduler")
 
-    async def __call__(self, review: Review) -> ContextAdvice:
+    async def __call__(self, review: Review, *, guidance=(), absent=()) -> ContextAdvice:
+        """Answer an open review. guidance and absent are what earlier turns brought."""
         _require(type(review) is Review, "expected review")
         tried = []
         for name, provider in self._providers.items():
             prepared = response = None
             try:
-                prepared = await self._turns.prepare(review, external=provider.external)
+                prepared = await self._turns.prepare(
+                    review, external=provider.external, guidance=guidance, absent=absent)
                 request = self._question(review, prepared)
             except Refused as no:
                 reason, last = no.reason, no.reason not in ONLY_HERE

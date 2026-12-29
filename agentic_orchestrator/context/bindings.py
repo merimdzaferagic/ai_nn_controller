@@ -254,6 +254,11 @@ class ObservationBinder:
             return None
         return self._collector
 
+    @property
+    def bindings(self):
+        """Return what the collector is bound to now. It is empty whenever collector is None."""
+        return self.plan.bindings if self.collector else ()
+
     async def update(self):
         """Match the rules again. A new collector begins only if something bound has changed.
 

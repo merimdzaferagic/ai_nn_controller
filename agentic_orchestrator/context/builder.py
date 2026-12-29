@@ -21,7 +21,7 @@ SCHEMA = "network-view/1"
 VERSION = 1
 # In this order of importance
 KINDS = ("node", "evidence", "application", "measurement", "operation", "relation", "correlation",
-         "skill", "history")
+         "skill", "guidance", "history")
 NEEDED = {"node", "evidence"}
 TYPES = "number", "integer", "boolean", "string"
 MAX_VIEW = 65536
@@ -80,10 +80,42 @@ class ViewPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class Guidance:
+    """What a reviewed skill returned for some samples of a node. outputs hold plain values only."""
+
+    skill: str
+    version: str
+    digest: str
+    node: str
+    outputs: tuple[tuple[tuple[str, float | int | bool | str], ...], ...]
+    capabilities: tuple[str, ...]
+    evidence: tuple[str, ...]
+    valid_until: float
+
+    def __post_init__(self):
+        for value in (self.skill, self.version, self.digest, self.node,
+                      *_tuple(self.capabilities, str, LIMIT), *_tuple(self.evidence, str, LIMIT, 1)):
+            _identifier(value)
+        for output in _tuple(self.outputs, tuple, LIMIT, 1):
+            _require(0 < len(output) <= MAX_INPUTS, "invalid output")
+            for value in _pairs(output).values():
+                _require(type(value) is bool or _number(value)
+                         or type(value) is str and _SIMPLE.fullmatch(value), "invalid output")
+        _require(_number(self.valid_until), "invalid validity")
+
+    @property
+    def ref(self):
+        """The reference that the skill itself has in a view."""
+        return f"{self.skill}@{self.version}:{self.digest}"
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
     """What one turn is about. node is the reference of the goal's resource in the context.
 
-    correlations, skills and history are results of the other parts for this turn.
+    correlations, skills and history are results of the other parts for this turn, and guidance is
+    what skills returned earlier. absent says why something that was asked for is not there, as
+    (reference or metric, reason).
     """
 
     goal: str
@@ -95,6 +127,8 @@ class Turn:
     correlations: tuple[Correlation, ...] = ()
     skills: tuple[Match, ...] = ()
     history: tuple[Past, ...] = ()
+    guidance: tuple[Guidance, ...] = ()
+    absent: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         _identifier(self.goal)
@@ -104,8 +138,11 @@ class Turn:
         _environment(*self.environment)
         for reason in _pairs(self.missing).values():
             _identifier(reason)
+        for pair in _tuple(self.absent, tuple, LIMIT):    # only known references are used
+            _require(len(pair) == 2 and type(pair[0]) is str, "invalid reason")
+            _identifier(pair[1])
         for rows, kind in ((self.readings, MetricObservation), (self.correlations, Correlation),
-                           (self.skills, Match), (self.history, Past)):
+                           (self.skills, Match), (self.history, Past), (self.guidance, Guidance)):
             _tuple(rows, kind, LIMIT)
 
 
@@ -210,7 +247,7 @@ class _Selection:
     def view(self, external):
         self._check()
         for collect in (self._node, self._evidence, self._apps, self._relations, self._gaps,
-                        self._correlations, self._skills, self._history):
+                        self._correlations, self._skills, self._guidance, self._history, self._absent):
             collect()
         rank = {kind: n for n, kind in enumerate(KINDS)}
         wanted = sorted(self.items, key=lambda item: rank[item.kind])    # keeps the order within a kind
@@ -237,6 +274,9 @@ class _Selection:
         for item in wanted:
             if item.id not in ids:
                 left[item.kind] = left.get(item.kind, 0) + 1
+        withheld = set(KINDS) - set(self.policy.kinds)
+        if not self.turn.guidance:
+            withheld -= {"guidance"}
         unknown = tuple(dict.fromkeys(self.unknown))
         if len(unknown) > MAX_UNKNOWN:
             unknown = (*unknown[:MAX_UNKNOWN - 1], ("network", "more-is-unknown"))
@@ -244,7 +284,7 @@ class _Selection:
             self.turn.goal, self.turn.revision, self.found.generation, self.now,
             min([self.found.valid_until, *(item.until for item in chosen)]), tuple(chosen),
             tuple(sorted(pair for pair in self.open if pair[0] in ids)), unknown,
-            tuple(sorted(left.items())), tuple(sorted(set(KINDS) - set(self.policy.kinds))), external)
+            tuple(sorted(left.items())), tuple(sorted(withheld)), external)
 
     def _check(self):
         turn, node = self.turn, self.net.find(self.turn.node)
@@ -258,7 +298,7 @@ class _Selection:
                   for r in turn.readings), "foreign-evidence")
         _need(all(r.measured_at <= self.now < r.valid_until for r in turn.readings), "stale-evidence")
         _need(all(row.subject == turn.node for row in turn.correlations)
-              and all(row.node == turn.node for row in turn.skills), "another-node")
+              and all(row.node == turn.node for row in (*turn.skills, *turn.guidance)), "another-node")
         _need(self._open(self.net.domain(turn.node)), "not-shared")
         self.owner = node.controller
 
@@ -447,6 +487,23 @@ class _Selection:
             self._add("skill", f"{row.skill}@{row.version}:{row.digest}", {
                 "skill": row.skill, "version": row.version, "outputs": row.outputs, "uses": sorted(uses),
                 "valid_until": row.valid_until}, row.valid_until, row.capabilities, sorted(uses))
+
+    def _guidance(self):
+        for row in sorted(self.turn.guidance, key=lambda g: g.skill):
+            if self.now < row.valid_until and all(key in self.ids for key in row.capabilities):
+                uses = [self.ids[key] for key in (*row.capabilities, *row.evidence) if key in self.ids]
+                self._add("guidance", f"guidance:{row.ref}", {
+                    "skill": row.skill, "version": row.version, "outputs": [dict(o) for o in row.outputs],
+                    "uses": sorted(uses), "older_evidence": sum(key not in self.ids for key in row.evidence),
+                    "valid_until": row.valid_until}, row.valid_until, row.capabilities, sorted(uses))
+
+    def _absent(self):
+        metrics = dict(self.turn.missing)
+        for key, reason in self.turn.absent:
+            if key in self.ids:
+                self.open.add((self.ids[key], reason))
+            elif key in metrics:
+                self.unknown.append((key, reason))
 
     def _history(self):
         for row in sorted(self.turn.history, key=lambda p: (-p.observed_at, p.ref)):

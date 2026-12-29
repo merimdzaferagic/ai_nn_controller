@@ -569,4 +569,42 @@ advice = await session(review)
 
 It has been tested only against a local stub, not with a real model.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py`.
+## Asking for more
+
+A provider can ask for something before it settles on an answer: a metric of its view, or the
+guidance of a skill in its view. `ContextConsultation` gets what is allowed and asks again with the
+newest samples and context.
+
+```python
+from agentic_orchestrator.context.consultation import ContextConsultation, Limits, Mediator
+
+mediator = Mediator(turns, lambda: binder.bindings, sources=("lab-export",), skills={"dummy-gain-review": skills})
+consult = ContextConsultation(session, mediator, limits=Limits(rounds=3, requests=4, seconds=30))
+found = await consult(review)     # found.reason, found.advice, found.rounds
+```
+
+* **Metrics.** A request can name a metric of the goal or a measurement of the view. It is read only if a
+  reviewed rule [binds it](#from-advertised-metrics-to-observations) for this node and `sources` lists its source. The sources
+  are the read-only ones of the collector. Operations cannot be requested, not even those that only
+  read, because the controller's measurement tools take samples from an app's queue.
+* **Skills.** `skills` maps names to consultants, one `ContextSkillConsultant` for each. The
+  catalogue still checks the file, handler and approval. The result must come from the version,
+  capabilities and samples of the request, and holds only plain values. It appears in the next view
+  as `guidance`, if the policy for views has that kind. Digital twins are not reachable this way.
+* **Every turn** takes the newest samples and has the context read again. If the goal, the context or
+  a sample has changed in a way that matters, the answer is dropped and the reason is `stale`. By
+  default every newer sample matters. Pass `changed` to `TurnContext` to use the tolerance of a
+  [trigger policy](README.md#choosing-the-next-review) instead, which sources with frequent samples need.
+* **The end.** It ends with a settled answer (`answered`), when a request brings nothing new
+  (`no-progress`), after an answer that is more uncertain than `uncertainty` (0.9), or at a limit:
+  `rounds` (3), `requests` (4), `seconds` (30), `total` requests of the session (256) or the budget
+  of the session. The same thing is requested only once. The last answer that still stands is kept.
+* **Nothing else.** Requests that name anything outside the view are refused, and the fallback is
+  asked as usual. The result is advice. It cannot call an operation, approve or change anything.
+
+By default nothing is listed, so nothing can be requested. `consult.adviser` can be given to the
+[review loop](README.md#optional-review-loop) as its adviser. The loop's `timeout` must be longer than
+`seconds`. A plan then counts as `review`. Only trusted code can set this up, not a configuration
+file.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py`.

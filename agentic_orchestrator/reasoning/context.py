@@ -39,10 +39,14 @@ class TurnContext:
     must have the reference of its node as its name. partial accepts a context with gaps, which
     the view then states. A context that ends within margin seconds is renewed first, for at most
     wait seconds.
+
+    By default a newer sample of a reading ends a turn. changed(before, after) can say that it makes
+    no difference, for example the method of a Watch of the policies for reviews.
     """
 
     def __init__(self, book, context, collector, builder, *, clock=time.time, resources=None,
-                 correlator=None, policies=(), selector=None, memory=None, partial=False, margin=5, wait=5):
+                 correlator=None, policies=(), selector=None, memory=None, partial=False, margin=5, wait=5,
+                 changed=None):
         _require(type(builder) is ContextBuilder, "expected builder")
         _require(type(partial) is bool and all(_number(v) and 0 <= v <= MAX_WAIT for v in (margin, wait)),
                  "invalid limits")
@@ -53,23 +57,36 @@ class TurnContext:
         self._clock, self._resources = clock, dict(resources or {})
         self._correlator, self._policies, self._selector = correlator, policies, selector
         self._memory, self._partial, self._margin, self._wait = memory, partial, margin, wait
+        _require(changed is None or callable(changed), "expected a policy for changes")
+        self._changed = changed
+
+    @property
+    def collector(self):
+        return self._collector
 
     @property
     def wait(self):
         """The longest time that the preparation of one turn may take, in seconds."""
         return self._wait
 
-    async def prepare(self, review, *, external=False):
-        """Return what one open review may know, or raise Refused with the reason."""
+    async def renew(self):
+        """Have the context read again. What is there stays usable if that takes too long."""
+        try:
+            async with asyncio.timeout(self._wait):
+                await self._context.renewed()
+        except TimeoutError:
+            pass
+
+    async def prepare(self, review, *, external=False, guidance=(), absent=()):
+        """Return what one open review may know, or raise Refused with the reason.
+
+        guidance and absent are what earlier turns brought, as in a Turn.
+        """
         _require(type(review) is Review, "expected review")
         self._goal(review)
         found = self._context.snapshot(self._partial)
         if found is None or found.valid_until - self._clock() <= self._margin:
-            try:
-                async with asyncio.timeout(self._wait):
-                    await self._context.renewed()
-            except TimeoutError:
-                pass    # what is there may still be current
+            await self.renew()
         # Nothing below waits, so all of it belongs to one moment.
         goal, now = self._goal(review), self._clock()
         found = self._context.snapshot(self._partial)
@@ -85,27 +102,64 @@ class TurnContext:
             tuple(dict(review.missing).items()),
             tuple(self._correlator.correlate(name, node, evidence(self._collector), net)
                   for name in self._policies) if known else (),
-            tuple(m for m in self._selector.select(readings, found, now)
-                  if m.node == node) if self._selector else (), history), found, now, external=external)
+            self._select(readings, found, now, node), history, guidance, absent), found, now, external=external)
         try:
             basis = self._context.basis(*view.basis, partial=self._partial)
         except ValueError:
             raise Refused("no-context") from None
         return Prepared(view, review, basis, history)
 
-    def objection(self, prepared):
-        """Say why an answer to this turn must not be used any more, or return None."""
+    def _select(self, readings, found, now, node):
+        return tuple(m for m in self._selector.select(readings, found, now)
+                     if m.node == node) if self._selector else ()
+
+    def matches(self, review):
+        """Return how the declared skills fit the node of a review now."""
+        goal, now, found = self._goal(review), self._clock(), self._context.snapshot(self._partial)
+        node = self._resources.get(goal.resource_id, goal.resource_id)
+        return self._select(self._readings(review, goal, now), found, now, node) if found else ()
+
+    def usable(self, review, reading):
+        """Say whether a sample is fresh enough for the goal of this review."""
+        goal, now = self._goal(review), self._clock()
+        return reading.measured_at <= now < min(reading.valid_until, reading.measured_at + goal.freshness_seconds)
+
+    def latest(self, review, more=()):
+        """Return the review with the newest sample of each reading, or None if one has none.
+
+        more are readings that were asked for later. They are left out if they have ended.
+        """
+        try:
+            newest = {r.series: r for r in evidence(self._collector) if r.raw and self.usable(review, r)}
+        except Refused:
+            return None
+        added = {r.series for r in more}
+        base = [r.series for r in review.readings if r.series not in added]
+        if not base or not newest.keys() >= set(base):
+            return None
+        rows = tuple(newest[key] for key in (*base, *(r.series for r in more)) if key in newest)
+        there = {r.metric for r in rows}
+        return replace(review, readings=rows, missing=tuple(m for m in review.missing if m[0] not in there))
+
+    def objection(self, prepared, *, readings=True):
+        """Say why an answer to this turn must not be used any more, or return None.
+
+        Without readings, ask only about the goal, the context and the history.
+        """
         _require(type(prepared) is Prepared, "expected prepared turn")
         review = prepared.review
         try:
             goal, now = self._goal(review), self._clock()
-            self._readings(review, goal, now)
+            if readings:
+                self._readings(review, goal, now)
         except Refused as no:
             return no.reason
         if self._context.objections(prepared.basis, partial=self._partial):
             return "context-changed"
         if recall(self._memory, self._place(review), goal) != prepared.history:
             return "history"
+        if not readings:
+            return None
         return None if prepared.view.issued_at <= now < prepared.view.valid_until else "expired"
 
     @staticmethod
@@ -125,7 +179,14 @@ class TurnContext:
         """Return the readings while each of them is still evidence and fresh enough for the goal."""
         rows = tuple(replace(r, valid_until=min(r.valid_until, r.measured_at + goal.freshness_seconds))
                      for r in review.readings)
-        if not all(self._collector.current(r.observation_id) == r for r in review.readings) or not all(
+        if not all(map(self._stands, review.readings)) or not all(
                 r.measured_at <= now < r.valid_until for r in rows):
             raise Refused("stale-evidence")
         return rows
+
+    def _stands(self, reading):
+        """Say whether this sample is still evidence, or only replaced by one that changes nothing."""
+        if self._collector.current(reading.observation_id) == reading:
+            return True
+        newer = tuple(r for r in evidence(self._collector) if r.raw and r.series == reading.series)
+        return bool(self._changed and newer) and self._changed((reading,), newer) is False
