@@ -649,4 +649,35 @@ as in a profile. `effect` must be what a [reviewed profile](#domains-and-profile
   goal, the operation, its meaning or the app has changed, or if fresh evidence is missing. A restart
   forgets all of them, and a changed copy is `unknown`.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py`.
+## A recommendation next to an action request
+
+The configured [action requests](README.md#optional-guarded-actions) stay as they are. Each has
+fixed values from `offers`, and exists only after the independent reviewer admitted the goal and the
+readings. A plan neither makes nor changes a request, and the reviewer never sees a plan. `ActionHandoff` says whether the two agree:
+
+```python
+from agentic_orchestrator.context.action_handoff import ActionHandoff
+
+handoff = ActionHandoff(planner, desk.confirm)       # desk is the ActionDesk of the loop
+for found in handoff.report(advice, request):        # request: what the desk offered, or None
+    print(found.explain())
+    reason = handoff.objection(found, target)        # target: what the guard answers to resolve
+```
+
+`found.ready` is true only if the recommendation is `linked` and the desk confirms this request with
+the same goal, revision, environment, resource, action, values and expected readings. It means that a
+person can look at both. They still have to approve the unchanged request with the guard, which
+accepts neither a report nor a recommendation and checks everything again on its own.
+
+| Reason | Meaning |
+|---|---|
+| `no-request` | There is no action for this resource, or the reviewer did not admit the review. |
+| `other-values` | The plan has other values or expects other readings than the configured action. |
+| `another-request` | The request is about another goal, revision, environment, resource or action. |
+| `altered` | The request or the report is not the one that was made. |
+| `lapsed` | The desk no longer confirms the request, for example because it expired. |
+| `target-changed` | The guard now shows another target than the reviewed one. |
+
+Any reason of a recommendation can appear too.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py tests/integration/test_context_action_handoff.py`.
