@@ -200,6 +200,17 @@ def test_values_outside_the_approved_limits_are_refused(step, reason):
     outcome("abstained", reason, step)
 
 
+@pytest.mark.parametrize("own,node,status", [
+    (3, 3, "linked"), (3, None, "linked"), (3, 0, "abstained"), (3, 4, "abstained"),
+    (0, 0, "linked"), (0, None, "linked"), (0, 3, "abstained"), (0, 4, "abstained")])
+def test_node_zero_is_a_node_and_only_an_open_one_means_the_node_of_the_goal(own, node, status):
+    place = f"node:lab:{own}"
+    several = SCHEMA.replace('"enum":[3,4]', '"enum":[0,3,4]')
+    assert several != SCHEMA
+    outcome(status, None if status == "linked" else "another-node", {"node": node}, place=place,
+            entry={"target": target(node=own, resource=place)}, apps=(demo(several, nodes=("0", "3", "4")),))
+
+
 @pytest.mark.parametrize("changes", [
     {"environment": {"type": "physical", "id": "bench"}}, {"environment": {"type": "synthetic", "id": "other"}},
     {"controller": {"host": "b", "port": 80}}, {"controller": {"host": "a", "port": 81}}, {"resource": "node:lab:4"}])

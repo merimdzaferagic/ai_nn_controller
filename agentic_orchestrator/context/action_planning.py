@@ -342,7 +342,8 @@ class ActionPlanner:
                 and len(wanted.fields) == len(step.inputs), "unsupported-operation")
         values = dict(zip((f.name for f in wanted.fields), step.inputs))
         _refuse(all(values.get(name) is None for name in OWNED), "reserved-input")
-        _refuse(str(values.pop("node_id", None) or place.node) == place.node, "another-node")
+        wanted_node = values.pop("node_id", None)    # an open one means the node of the goal, but 0 is a node
+        _refuse(wanted_node is None or str(wanted_node) == place.node, "another-node")
         facts["parameters"] = tuple((name, value) for name, value in values.items() if name not in OWNED)
         self._mapped(review, found, operation, place, wanted, facts, now)
 

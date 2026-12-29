@@ -644,6 +644,8 @@ as in a profile. `effect` must be what a [reviewed profile](#domains-and-profile
 
 * Direct commands are never linked, whatever an entry says. `action` and `expires_at` belong to the
   guard, so a plan that fills them in is refused.
+* A step that leaves `node_id` open means the node of the goal. Any other value must be exactly that
+  node, also `0`. Otherwise the reason is `another-node`.
 * Steps that set different values for one operation, or expect different values of one metric, are
   all refused. Pass open recommendations as `others` to compare with them too.
 * A linked recommendation holds for `lifetime` seconds at most. `objection` gives a reason if the
