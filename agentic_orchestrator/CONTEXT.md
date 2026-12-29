@@ -680,4 +680,42 @@ accepts neither a report nor a recommendation and checks everything again on its
 
 Any reason of a recommendation can appear too.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py tests/integration/test_context_action_handoff.py`.
+## What came of it
+
+`ContextFeedback` links a turn to its run in the
+[outcome journal](README.md#optional-outcome-journal). The journal stays the only place that says how
+a decision ended. This adds the context version, the recommendation, the skills that the answer cited
+and what an operator chose.
+
+```python
+from agentic_orchestrator.context.feedback import ContextFeedback
+from agentic_orchestrator.context.storage import open_feedback
+
+feedback = ContextFeedback(("synthetic", "lab"), journal, open_feedback("/context-feedback"))
+feedback.note(run, advice, service.snapshot(), recommendation)    # run: the ID of the journal's run
+feedback.decide(run, "bob", "approved")                           # what the operator did with the guard
+for told in feedback.history(service.snapshot()):
+    print(told.episode.run, told.verdict, told.receipt, told.outcome, told.stands)
+```
+
+Without a store it stays in memory. A store needs an existing directory of its own. All callers are
+trusted code. Values, readings and the provider's words are not kept.
+
+* **A receipt is not an outcome.** `receipt` says that a request arrived. `outcome` comes only from
+  independent readings: `unknown`, `partial`, `satisfied`, `failed`, `contradictory` if the newest
+  readings of two sources disagree, or `revoked`.
+* **Past is not present.** `stands` is true only if everything that the turn relied on still says the
+  same. `references(book, space, current)` is a source for `Exact`, so the next turn gets recent
+  verified outcomes as history. It leaves out contradictions and everything that no longer stands.
+* **Lessons are counts.** `lessons()` counts verified outcomes for an exact version of an operation or
+  skill at one node. An operation counts only if the action was approved and its receipt was accepted.
+  `quality()` counts where sources agree. A count does not say what caused an outcome.
+* **Suggestions wait for a person.** `suggest()` keeps a correction of what is said about one record.
+  A model may suggest only plain names, and they need a verified outcome before `review()` accepts them.
+  `corrections()` lists what was accepted and still fits. It changes no profile: edit the
+  [profile](#domains-and-profiles) and approve its new digest.
+
+By default the last 256 episodes are kept for 7 days. An episode goes when its run leaves the journal.
+`export()` returns everything as JSON, and `delete()` removes it.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/contracts/test_context_correlation.py tests/contracts/test_context_skill_selection.py tests/contracts/test_context_builder.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py tests/integration/test_context_memory.py tests/integration/test_context_skills.py tests/integration/test_context_turns.py tests/contracts/test_context_contract.py tests/integration/test_context_reasoner.py tests/integration/test_context_consultation.py tests/integration/test_context_action_planning.py tests/integration/test_context_action_handoff.py tests/integration/test_context_feedback.py`.

@@ -9,9 +9,10 @@ from ..retrieval.journal import MemoryStore
 from ..retrieval.memory import _absolute
 
 NAMESPACE = "agentic_orchestrator.context"
+FEEDBACK = "agentic_orchestrator.context-feedback"
 MAX_FILE = 17 << 20
 
-__all__ = ["ContextStore", "FileContextStore", "MemoryStore", "NAMESPACE", "open_store"]
+__all__ = ["FEEDBACK", "ContextStore", "FileContextStore", "MemoryStore", "NAMESPACE", "open_feedback", "open_store"]
 
 
 @runtime_checkable
@@ -26,8 +27,8 @@ class ContextStore(Protocol):
 class FileContextStore(FileStore):
     """The goal store's atomic format in a directory of its own. It is never shared."""
 
-    def __init__(self, directory):
-        super().__init__(directory, name="context.json", namespace=NAMESPACE)
+    def __init__(self, directory, *, name="context.json", namespace=NAMESPACE):
+        super().__init__(directory, name=name, namespace=namespace)
 
     def read(self, query):
         try:
@@ -40,3 +41,8 @@ class FileContextStore(FileStore):
 def open_store(path):
     """Use an existing directory, named by its absolute path. Nothing is created here."""
     return FileContextStore(_absolute(path))
+
+
+def open_feedback(path):
+    """The same for what came of the turns. It needs another directory."""
+    return FileContextStore(_absolute(path), name="feedback.json", namespace=FEEDBACK)
