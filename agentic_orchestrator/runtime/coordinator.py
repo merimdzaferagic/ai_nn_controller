@@ -68,7 +68,7 @@ class Coordinator:
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
                  limits=Limits(), clock=time.time, log=None, consultants=None,
-                 assurance=None, journal=None, actions=None):
+                 assurance=None, journal=None, actions=None, observer=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -89,6 +89,9 @@ class Coordinator:
             _require(self._desk is not None, "actions need assurance")
             self._actions = ActionDesk(book, collector, self._desk, self._needs, clock=clock,
                                        **actions)
+        self._observer = observer
+        if observer is not None:
+            observer.join(journal and journal.journal, self._actions and self._actions.confirm)
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -138,6 +141,8 @@ class Coordinator:
             found["journal"] = self._journal.status()
         if self._actions:
             found["actions"] = self._actions.status()
+        if self._observer:
+            found["context"] = self._observer.status()
         return found
 
     # Sources
@@ -310,8 +315,17 @@ class Coordinator:
             request = self._actions.offer(review, step.intent, decision)
             if request:  # an operator needs all of it, the log only its ID
                 entry["action"], line["action"] = request, request["id"]
+        if self._observer and review:
+            entry["context"], line["context"] = self._observed(review, entry)
         self._results.append(entry)
         self._log(json.dumps(line, sort_keys=True))
+
+
+    def _observed(self, review, entry):
+        try:
+            return self._observer.observe(review, entry.get("run"), entry.get("action"))
+        except Exception:  # noqa: BLE001 - a finished review stands without it
+            return ({"reason": "failed"},) * 2
 
 
 def _needs(items):
@@ -330,13 +344,14 @@ def _needs(items):
 
 def configure(document, book, *, clock=time.time, log=None, sources=None, advisers=ADVISERS,
               policies=None, providers=None, memory=None, consultants=None,
-              assurance=None):
+              assurance=None, observer=None):
     """Build a session from a decoded trusted configuration.
 
     Reviewed code may pass its own registries. By default the sources are the REST and MCP
     adapters, limited to the origins that this configuration names, and the fixture.
     consultants maps names to more of them, beside the twins that the configuration names.
     assurance maps type names to more ways to reach an independent reviewer.
+    observer adds to finished reviews, for example ContextReviews. It cannot change them.
     """
     required = {"version", "environment", "sources", "needs"}
     _require(required <= set(document) <= required | {
@@ -382,6 +397,6 @@ def configure(document, book, *, clock=time.time, log=None, sources=None, advise
                            policies=chosen, follow=document.get("follow", ()),
                            limits=replace(Limits(), **document.get("limits", {})),
                            clock=clock, log=log, consultants=extra, assurance=reviewer,
-                           journal=kept, actions=document.get("actions"))
+                           journal=kept, actions=document.get("actions"), observer=observer)
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid coordinator configuration") from exc

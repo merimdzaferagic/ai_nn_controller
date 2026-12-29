@@ -50,11 +50,7 @@ _DRAFT = _object(objective={"type": "string"}, constraints=_WORDS)
 SCHEMA = _object(decision={"type": "string", "enum": list(DECISIONS)}, evidence=_WORDS,
                  rationale={"type": "string"}, uncertainty={"type": "number"},
                  observations=_WORDS, draft={"anyOf": [_DRAFT, {"type": "null"}]})
-_ANSWER = SCHEMA["properties"].keys()
-_FORMATS = {
-    "json_schema": {"type": "json_schema", "json_schema": {
-        "name": "advice", "strict": True, "schema": SCHEMA}},
-    "json_object": {"type": "json_object"}, "text": None}
+_FORMATS = "json_schema", "json_object", "text"
 
 
 class ChatCompletions(Provider):
@@ -63,6 +59,8 @@ class ChatCompletions(Provider):
     goal_text says whether the goal's own words may leave this process. token returns the
     credential for one request, or None if the endpoint needs none.
     """
+
+    instructions, answer = INSTRUCTIONS, SCHEMA
 
     def __init__(self, origin, path, model, *, goal_text, prices, token=None,
                  output="json_schema", effort=False, concurrency=1, retries=1):
@@ -78,15 +76,20 @@ class ChatCompletions(Provider):
         self._transport = Transport(origin, token, chunked=True)
         self._path, self._model, self._goal_text = path, model, goal_text
         self._prices = Fraction(prices["input"]), Fraction(prices["output"])
-        self._format, self._effort = _FORMATS[output], effort
+        self._format, self._effort = self._formats()[output], effort
         self._concurrency, self._retries, self._active = concurrency, retries, 0
+
+    def _formats(self):
+        return {"json_schema": {"type": "json_schema", "json_schema": {
+            "name": "advice", "strict": True, "schema": self.answer}},
+            "json_object": {"type": "json_object"}, "text": None}
 
     async def complete(self, request):
         if self._active >= self._concurrency:
             raise NoReply("busy", sent=False)
         self._active += 1
         try:
-            refs = {f"r{n}": item.ref for n, item in enumerate(request.evidence, 1)}
+            refs = self._names(request)
             message = self._message(request, refs)
             self._afford(message, request.allowance)
             return self._reply(request, refs, await self._send(message))
@@ -95,9 +98,13 @@ class ChatCompletions(Provider):
 
     # Request
 
-    def _message(self, request, refs):
+    def _names(self, request):
+        return {f"r{n}": item.ref for n, item in enumerate(request.evidence, 1)}
+
+    def _data(self, request, refs):
+        """Return what the model may know, except for the words of the goal."""
         now = request.issued_at
-        data = {
+        return {
             "trigger": request.trigger,
             "readings": [{
                 "ref": ref, "metric": item.metric, "unit": item.unit, "value": item.value,
@@ -108,12 +115,15 @@ class ChatCompletions(Provider):
             "past": [{"category": item.category, "confidence": item.confidence,
                       "age_seconds": round(now - item.observed_at, 1)}
                      for item in request.history]}
+
+    def _message(self, request, refs):
+        data = self._data(request, refs)
         if self._goal_text:
             data["goal"] = {"objective": request.objective,
                             "constraints": list(request.constraints)}
         message = {"model": self._model, "stream": False,
                    "max_completion_tokens": request.allowance.output_tokens,
-                   "messages": [{"role": "system", "content": INSTRUCTIONS},
+                   "messages": [{"role": "system", "content": self.instructions},
                                 {"role": "user", "content": json.dumps(data)}]}
         if self._format:
             message["response_format"] = self._format
@@ -168,12 +178,16 @@ class ChatCompletions(Provider):
             if ended != "stop":
                 raise NoReply("truncated" if ended == "length" else "malformed", usage)
             answer = load(text, MAX_RESPONSE)
-            _require(answer.keys() == _ANSWER and type(answer["evidence"]) is list,
-                     "unexpected fields")
-            # An unknown name maps to a reference that no request contains.
-            cited = [refs.get(ref, f"unknown.{request.request_id}") for ref in answer["evidence"]]
+            _require(answer.keys() == self.answer["properties"].keys(), "unexpected fields")
+            reply = self._completed(request, refs, answer)
         except (AttributeError, KeyError, TypeError, ValueError):
             raise NoReply("malformed", usage) from None
-        return Reply(json.dumps(dict(
-            answer, evidence=cited, schema=RESPONSE, request_id=request.request_id,
-            goal=request.goal, revision=request.revision)), usage)
+        return Reply(json.dumps(reply), usage)
+
+    def _completed(self, request, refs, answer):
+        """Add what the model was not told."""
+        _require(type(answer["evidence"]) is list, "unexpected fields")
+        # An unknown name maps to a reference that no request contains.
+        cited = [refs.get(ref, f"unknown.{request.request_id}") for ref in answer["evidence"]]
+        return dict(answer, evidence=cited, schema=RESPONSE, request_id=request.request_id,
+                    goal=request.goal, revision=request.revision)

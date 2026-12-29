@@ -1,0 +1,24 @@
+{
+  "schema": "network-profile/1",
+  "profile": "dummy-bench",
+  "revision": "1.0.0",
+  "controller": "lab",
+  "environment_type": "synthetic",
+  "environment_id": "bench",
+  "valid_from": 1767225600,
+  "valid_until": 2050000000,
+  "nodes": [
+    {"node": "3", "domain": "dummy-transport", "role": "relay"},
+    {"node": "4", "domain": "dummy-radio", "role": "cell"}
+  ],
+  "applications": [
+    {"app": "Demo", "domain": "dummy-transport", "purpose": "Keeps a DUMMY level steady."}
+  ],
+  "metrics": [
+    {"app": "Demo", "node": "3", "name": "level", "domain": "dummy-transport", "quantity": "level",
+     "unit": "dB", "direction": "forward", "time": "acquired"}
+  ],
+  "relations": [
+    {"domain": "dummy-radio", "kind": "served-through", "source": "4", "target": "3", "directed": true}
+  ]
+}

@@ -1,0 +1,31 @@
+# Two example apps from different areas, with three DUMMY nodes. Use it from the repository root
+# together with the root file, see agentic_orchestrator/CONTEXT_EXAMPLE.md. Each app has its own
+# API without a login, so no port is published.
+services:
+  flow_app: &app
+    build:
+      context: ./
+      dockerfile: control_applications/context_example/Dockerfile
+    environment:
+      AIC_OBSERVATIONS_PER_NODE: 100
+      DUMMY_EDITION: "${DUMMY_EDITION:-1}"
+    depends_on: [aic_register, node_msg_broker, context_node_94, context_node_95, context_node_96]
+    networks: [aic_network]
+    command: sh -c "sleep 15 && exec python3 flow_app.py"
+  heat_app:
+    <<: *app
+    command: sh -c "sleep 15 && exec python3 heat_app.py"
+  context_node_94: &node
+    build:
+      context: ./
+      dockerfile: control_applications/context_example/dummy_node/Dockerfile
+    depends_on: [aic_register, node_msg_broker]
+    networks: [aic_network]
+    command: &run sh -c "sleep 5 && sed -i \"s/^node_id.*/node_id = $$NODE/\" node.conf && exec python3 node.py"
+    environment: {NODE: 94}
+  context_node_95:
+    <<: *node
+    environment: {NODE: 95}
+  context_node_96:
+    <<: *node
+    environment: {NODE: 96}

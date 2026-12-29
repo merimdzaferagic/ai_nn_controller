@@ -1610,6 +1610,9 @@ cases on every call. The note says whether the package is approved and does not 
 text. Only an unlabelled whole `gain` in dB without an `app` and valid for at most five
 seconds can be converted. Anything else gives `unsuitable-evidence` or `refused`.
 
+`ContextSkillConsultant` chooses among several listed skills by what they need. See
+[skills that fit](CONTEXT.md#skills-that-fit).
+
 To remove either, delete `twins` or stop passing `consultants`. Nothing is stored.
 
 ## Optional decision records
@@ -1760,6 +1763,13 @@ one open request at a time, for `lifetime` seconds. The guard uses `path` to ask
 still stands. The controller's API has no login, so read
 [Before you connect real equipment](GUARDED.md#before-you-connect-real-equipment) first.
 
+## Optional network context
+
+The service can find out which apps, nodes and tools a controller exposes, and keep that up to
+date. This is off unless `AGENTIC_NETWORK_CONTEXT` names a configuration file. It sends only `GET` requests,
+delays nothing and permits nothing. See [Network context](CONTEXT.md#in-the-service). The review loop uses it only with
+`AGENTIC_CONTEXT_REVIEWS`. [CONTEXT_EXAMPLE.md](CONTEXT_EXAMPLE.md) runs everything together with DUMMY data.
+
 ## Package layout and earlier import paths
 
 Each package has one responsibility. The service image contains only the
@@ -1768,13 +1778,14 @@ anything.
 
 | Package | Contents | In the service image |
 |---|---|---|
-| `runtime` | `Service`, its configuration and backend selection, `coordinator` | yes |
+| `runtime` | `Service`, its configuration and backend selection, `coordinator`, and `context_reviews`, which lets it [ask with the network context](CONTEXT.md#in-the-review-loop) | yes |
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
 | `retrieval` | `memory` references and exact lookup | yes |
-| `reasoning` | `scheduler`, `policies`, `planner` | yes |
+| `reasoning` | `scheduler`, `policies`, `planner`. `context_contract` and `context_reasoner` [ask with the network context](CONTEXT.md#asking-with-the-context) | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
+| `context` | `contracts`, records of the [network context](CONTEXT.md). `discovery` and `registry` find out what a controller exposes, `normalization` turns that into records, `semantics` adds what reviewed profiles say about them, `service` builds it all, `refresh` keeps it up to date, `bindings` turns advertised metrics into qualified observations, `graph` answers questions about what is connected, `correlation` puts samples side by side that belong together, and `memory` with `storage` keeps an optional history, and `skill_selection` finds declared skills that fit a node, `builder` makes the small view for one turn, `consultation` gets what a provider asks for, `action_planning` compares a plan with reviewed actions, `action_handoff` shows the result next to an existing action request, and `feedback` links a turn to its outcome | yes |
 | `coordination` | `commitments`, `cooperation` | no |
 | `catalogue` | `skill_catalogue`, `dummy_packages` | no |
 | `assurance` | `shadow_admission` | no |

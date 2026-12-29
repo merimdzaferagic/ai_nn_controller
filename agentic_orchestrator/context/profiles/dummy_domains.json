@@ -1,0 +1,15 @@
+[
+  {
+    "name": "dummy-transport",
+    "roles": ["relay", "edge"],
+    "relations": ["link"],
+    "quantities": {"level": ["dB"], "load": ["percent"]},
+    "directions": ["forward", "backward"]
+  },
+  {
+    "name": "dummy-radio",
+    "roles": ["cell"],
+    "relations": ["served-through"],
+    "quantities": {"rate": ["Mbps"]}
+  }
+]

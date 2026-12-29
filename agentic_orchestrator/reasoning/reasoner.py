@@ -15,7 +15,7 @@ from ..goal_lifecycle.goals import _identifier
 from ..observation.evidence import LIMIT, MAX_AGE, _number
 from ..observation.metrics import _require
 from ..retrieval.memory import Query
-from .contract import (Allowance, Past, Reading, ReasoningRequest, ReasoningResponse, _amount,
+from .contract import (REQUEST, Allowance, Past, Reading, ReasoningRequest, ReasoningResponse, _amount,
                        decode_response, encode_request, encode_response, objection)
 from .planner import Review
 from .scheduler import Request
@@ -56,6 +56,7 @@ class Provider(ABC):
     """One way to answer. It sees only the request and returns only text, or raises NoReply."""
 
     measured = True  # uses real tokens or money, and must report them
+    speaks = REQUEST  # the version of the messages
 
     @abstractmethod
     async def complete(self, request: ReasoningRequest) -> Reply: ...
@@ -148,6 +149,30 @@ class Meter:
         return {"symbolic": rows.pop("symbolic"), "measured": rows}
 
 
+# What a question rests on
+
+def standing(book, key, revision, environment, resource):
+    """Return the goal while this exact revision is the active one for its resource."""
+    view = book.inspect(key)
+    goal = view.goal
+    valid = (view.preferred_id == key and view.revision == revision
+             and goal.state == "active" and goal.scope == (environment, resource))
+    return goal if valid else None
+
+
+def recall(memory, environment, goal):
+    """Return the approved history of a goal. It is never evidence."""
+    if memory is None:
+        return ()
+    space = memory.space
+    age = min(MAX_AGE, goal.freshness_seconds)
+    rows = memory.retrieve(Query(
+        space.orchestrator, *environment, goal.record_id, goal.resource_id, age, 0, LIMIT))
+    return tuple(Past(r.event, r.decision, r.category, r.observed_at,
+                      min(r.valid_until, r.observed_at + age), r.confidence, r.provenance)
+                 for r in rows)
+
+
 # One session
 
 @dataclass(frozen=True, slots=True)
@@ -167,14 +192,16 @@ class NoAdvice(Exception):
 class Reasoner:
     """Asks the first provider, then an explicit fallback. providers maps names in order."""
 
+    speaks = REQUEST
+
     def __init__(self, book, providers, *, clock=time.time, timeout=0.4, allowance=Allowance(),
                  budget=Budget(), memory=None):
         self._providers = dict(providers)
         _require(1 <= len(self._providers) <= 2, "expected a provider and at most one fallback")
         for name, provider in self._providers.items():
             _identifier(name)
-            _require(isinstance(provider, Provider) and type(provider.measured) is bool,
-                     "expected provider")
+            _require(isinstance(provider, Provider) and type(provider.measured) is bool
+                     and provider.speaks == self.speaks, "expected provider")
         _require(_number(timeout) and 0 < timeout <= MAX_TIMEOUT, "invalid timeout")
         _require(type(allowance) is Allowance, "expected allowance")
         self._book, self._clock, self._memory = book, clock, memory
@@ -250,11 +277,7 @@ class Reasoner:
 
         The book withdraws an expired goal, and the deadline covers what happens later.
         """
-        view = self._book.inspect(key)
-        goal = view.goal
-        valid = (view.preferred_id == key and view.revision == revision
-                 and goal.state == "active" and goal.scope == (environment, resource))
-        return goal if valid else None
+        return standing(self._book, key, revision, environment, resource)
 
     def _build(self, key, revision, trigger, environment, readings, missing):
         now = self._now()
@@ -278,15 +301,7 @@ class Reasoner:
                                 self._allowance)
 
     def _history(self, environment, goal):
-        if self._memory is None:
-            return ()
-        space = self._memory.space
-        age = min(MAX_AGE, goal.freshness_seconds)
-        rows = self._memory.retrieve(Query(
-            space.orchestrator, *environment, goal.record_id, goal.resource_id, age, 0, LIMIT))
-        return tuple(Past(r.event, r.decision, r.category, r.observed_at,
-                          min(r.valid_until, r.observed_at + age), r.confidence, r.provenance)
-                     for r in rows)
+        return recall(self._memory, environment, goal)
 
     def _stands(self, request):
         """Say whether everything that the request states is still true."""
@@ -322,16 +337,21 @@ class Reasoner:
         if reason:
             return reason, None
         try:
-            response = decode_response(reply.text)
+            reason, response = self._judge(request, reply.text)
         except (TypeError, ValueError):
             return "malformed", None
-        reason = objection(request, response)
         if reason:
             return reason, None
         try:
             return ("answered", response) if self._stands(request) else ("stale", None)
         except Exception:  # noqa: BLE001 - fail closed when a store fails
             return "unavailable", None
+
+    @staticmethod
+    def _judge(request, text):
+        """Return an objection or None, with the response. Raise ValueError if it is malformed."""
+        response = decode_response(text)
+        return objection(request, response), response
 
     async def _call(self, name, provider, request):
         async def call():
@@ -364,6 +384,8 @@ class Reasoner:
 class ProviderRegistry:
     """The providers that a configuration may name. Only trusted code can add one."""
 
+    session = Reasoner
+
     def __init__(self):
         self._factories = {"deterministic": Deterministic, "mock": Mock}
 
@@ -388,7 +410,7 @@ class ProviderRegistry:
         try:
             providers = dict(map(self._create, chosen))
             _require(len(providers) == len(chosen), "the fallback must be another provider")
-            return Reasoner(book, providers, clock=clock, timeout=document.get("timeout", 0.4),
+            return self.session(book, providers, clock=clock, timeout=document.get("timeout", 0.4),
                             allowance=Allowance(**document.get("allowance", {})),
                             budget=Budget(**document.get("budget", {})),
                             memory=memory if history else None)
