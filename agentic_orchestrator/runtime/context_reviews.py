@@ -7,26 +7,30 @@ Nothing here can approve or send anything.
 """
 
 import asyncio
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 import json
 import time
+from typing import Callable
 
 from ..context.action_handoff import ActionHandoff
-from ..context.action_planning import ActionPlanner, read_actions
+from ..context.action_planning import Action, ActionPlanner, read_actions
 from ..context.bindings import ObservationBinder, read_rules
 from ..context.builder import ContextBuilder
-from ..context.consultation import ContextConsultation, Limits, Mediator, decision
+from ..context.consultation import Consultation, ContextConsultation, Limits, Mediator, decision
+from ..context.contracts import Snapshot
 from ..context.correlation import Correlator, evidence
 from ..context.feedback import ContextFeedback
-from ..context.skill_selection import SkillSelector
+from ..context.skill_selection import Skill, SkillSelector
 from ..context.storage import open_feedback
 from ..observation.collector import Collector
 from ..observation.evidence import _number
-from ..observation.metrics import _require
+from ..observation.metrics import MetricObservation, _require
 from ..observation.rest import rest_sources
+from ..reasoning.consult import Consultant
 from ..reasoning.context import TurnContext
 from ..reasoning.context_reasoner import ContextRegistry
+from ..reasoning.planner import Review
 from ..reasoning.policies import Registry
 from ..reasoning.reasoner import NoAdvice
 from ..retrieval.memory import Exact, Namespace
@@ -36,6 +40,42 @@ NAME = "context"    # of the adviser in the configuration of the loop
 SHOWN = 32
 RULE = {"provider": {"name": "deterministic"}}
 _LIMITS = {f.name for f in fields(Limits)}
+
+
+_SkillFactory = Callable[[SkillSelector, Callable[[], Snapshot | None]], Consultant]
+_Readings = tuple[MetricObservation, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ReviewConfig:
+    """Decoded once. The session builds the advisers only when the loop joins it."""
+
+    views: ContextBuilder
+    correlator: Correlator | None
+    policies: tuple[str, ...]
+    selector: SkillSelector | None
+    skills: dict[str, tuple[Skill, _SkillFactory]]
+    partial: bool
+    changed: Callable[[_Readings, _Readings], bool]
+    request: tuple[str, ...]
+    reasoning: dict
+    actions: tuple[Action, ...]
+    feedback: dict | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _SessionOptions:
+    wait: float
+    providers: Callable[[ContextRegistry], None] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingReview:
+    """The loop passes the original review back to observe, even when advice failed."""
+
+    review: Review
+    reason: str
+    consultation: Consultation | None = None
 
 
 class _Current:
@@ -69,48 +109,63 @@ class ContextReviews:
     """
 
     def __init__(self, parts, book, context, binder, reader, *, every, limits, options, clock):
-        self._parts, self._book, self._context, self._binder = parts, book, context, binder
+        # Direct callers can still supply the original decoded mappings.
+        self._config = parts if isinstance(parts, _ReviewConfig) else _ReviewConfig(**parts)
+        self._options = options if isinstance(options, _SessionOptions) else _SessionOptions(**options)
+        self._book, self._context, self._binder = book, context, binder
         self._reader, self._every, self._limits, self._clock = reader, every, limits, clock
-        self._options = options
-        self._state, self._last, self._open = "ready", None, {}
+        self._state, self._open = "ready", {}
+        self._pending: _PendingReview | None = None
         self.journal = self.feedback = self._consultation = None
 
     def join(self, journal=None, confirm=None):
-        """Take the journal and the desk of the loop, if it has them, and build the session."""
-        parts, clock = self._parts, self._clock
+        """Build one session once the loop supplies its journal and action desk."""
         _require(self._consultation is None, "a session is built once")
-        self.journal, memory = journal, None
-        if "feedback" in parts:
-            options = dict(parts["feedback"])
-            path, history = options.pop("path", None), options.pop("history", False)
-            _require(options.keys() <= {"episodes", "keep"} and type(history) is bool, "invalid feedback")
-            _require(journal is not None, "feedback needs the journal of the loop")
-            self.feedback = ContextFeedback(self._context.environment, journal, path and open_feedback(path),
-                                            clock=clock, **options)
-            if history:
-                space = Namespace(NAME, *self._context.environment)
-                memory = Exact(space, self.feedback.references(self._book, space, self._found),
-                               lambda: datetime.fromtimestamp(clock(), timezone.utc))
-        turns = TurnContext(self._book, self._context, self._reader, parts["views"], clock=clock,
-                            correlator=parts["correlator"], policies=parts["policies"],
-                            selector=parts["selector"], memory=memory, partial=parts["partial"],
-                            wait=self._options["wait"], changed=parts["changed"])
-        registry = ContextRegistry(turns)
-        if self._options["providers"]:
-            self._options["providers"](registry)
-        self._session = registry.build(parts["reasoning"], self._book, clock=clock)
-        skills = {name: make(SkillSelector((declared,)), self._found)
-                  for name, (declared, make) in parts["skills"].items()}
-        mediator = Mediator(turns, lambda: self._binder.bindings, sources=parts["request"],
-                            skills=skills, clock=clock, wait=self._options["wait"])
+        self.journal = journal
+        memory = self._history(journal)
+        config = self._config
+        turns = TurnContext(self._book, self._context, self._reader, config.views, clock=self._clock,
+                            correlator=config.correlator, policies=config.policies, selector=config.selector,
+                            memory=memory, partial=config.partial, wait=self._options.wait, changed=config.changed)
+        self._session = self._build_session(turns)
+        mediator = self._mediator(turns)
         self._consultation = ContextConsultation(self._session, mediator, limits=self._limits)
         self._planner = self._handoff = None
-        if parts["actions"]:
-            self._planner = ActionPlanner(turns, parts["actions"], clock=clock)
+        if config.actions:
+            self._planner = ActionPlanner(turns, config.actions, clock=self._clock)
             self._handoff = ActionHandoff(self._planner, confirm or (lambda key: None))
 
+    def _history(self, journal):
+        """Open feedback if configured. Only history makes it available to later turns."""
+        if self._config.feedback is None:
+            return None
+        options = dict(self._config.feedback)
+        path, history = options.pop("path", None), options.pop("history", False)
+        _require(options.keys() <= {"episodes", "keep"} and type(history) is bool, "invalid feedback")
+        _require(journal is not None, "feedback needs the journal of the loop")
+        clock = self._clock
+        self.feedback = ContextFeedback(self._context.environment, journal, path and open_feedback(path),
+                                        clock=clock, **options)
+        if not history:
+            return None
+        space = Namespace(NAME, *self._context.environment)
+        return Exact(space, self.feedback.references(self._book, space, self._found),
+                     lambda: datetime.fromtimestamp(clock(), timezone.utc))
+
+    def _build_session(self, turns):
+        registry = ContextRegistry(turns)
+        if self._options.providers:
+            self._options.providers(registry)
+        return registry.build(self._config.reasoning, self._book, clock=self._clock)
+
+    def _mediator(self, turns):
+        skills = {name: make(SkillSelector((declared,)), self._found)
+                  for name, (declared, make) in self._config.skills.items()}
+        return Mediator(turns, lambda: self._binder.bindings, sources=self._config.request,
+                        skills=skills, clock=self._clock, wait=self._options.wait)
+
     def _found(self):
-        return self._context.snapshot(self._parts["partial"])
+        return self._context.snapshot(self._config.partial)
 
     # Reading
 
@@ -133,7 +188,7 @@ class ContextReviews:
     # As the adviser of the loop
 
     async def __call__(self, review):
-        self._last = review, None, "unanswered"
+        self._pending = _PendingReview(review, "unanswered")
         if self._found() is None:
             return self._end(review, "no-context")
         own = self._own(review)
@@ -143,11 +198,11 @@ class ContextReviews:
         if own is None:
             return self._end(review, "no-evidence")
         found = await self._consultation(own)
-        self._last = review, found, found.reason
+        self._pending = _PendingReview(review, found.reason, found)
         return decision(found)
 
     def _end(self, review, reason):
-        self._last = review, None, reason
+        self._pending = _PendingReview(review, reason)
         raise NoAdvice(reason)
 
     def _own(self, review):
@@ -167,10 +222,11 @@ class ContextReviews:
         run is its ID in the journal and request what the desk offered. Only the first result has
         words of the provider.
         """
-        last, self._last = self._last, None
-        if last is None or last[0] is not review:
+        # Consume the single result before any reporting callback, even on a mismatch.
+        pending, self._pending = self._pending, None
+        if pending is None or pending.review is not review:
             return ({"reason": "unanswered"},) * 2
-        _, found, reason = last
+        found, reason = pending.consultation, pending.reason
         shown, line = {"reason": reason}, {"reason": reason}
         if found is None:
             return shown, line
@@ -180,11 +236,7 @@ class ContextReviews:
         if advice is None:
             return shown, line
         response = advice.response
-        refs = dict(advice.prepared.view.refs)
-        shown["answer"] = {"decision": response.decision, "uncertainty": response.uncertainty,
-                           "generation": response.generation, "rationale": response.rationale,
-                           "cited": [refs[key] for key in response.cites if key in refs],
-                           "tried": [list(item) for item in advice.tried]}
+        shown["answer"] = self._answer(response, advice.prepared.view.refs, advice.tried)
         line["decision"] = response.decision
         rows = self._handoff.report(advice, request, self._others()) if self._handoff else ()
         if rows:
@@ -195,6 +247,15 @@ class ContextReviews:
         if self.feedback and run:
             shown["noted"] = line["noted"] = self._note(run, advice, [r.recommendation for r in rows])
         return shown, line
+
+    @staticmethod
+    def _answer(response, references, tried):
+        """Only the inspection response may contain the provider's words."""
+        refs = dict(references)
+        return {"decision": response.decision, "uncertainty": response.uncertainty,
+                "generation": response.generation, "rationale": response.rationale,
+                "cited": [refs[key] for key in response.cites if key in refs],
+                "tried": [list(item) for item in tried]}
 
     def _others(self):
         return tuple(self._open.values())
@@ -250,40 +311,50 @@ def configure(document, loop, book, context, *, clock=time.time, providers=None,
         _require(tuple(loop["environment"][k] for k in ("type", "id")) == context.environment, "another environment")
         rules = read_rules(json.dumps(document["rules"]))
         _covered(rules, loop["needs"])
-        limits = dict(document.get("limits", {}).items())
-        every, wait = limits.pop("every", 1), limits.pop("wait", 2)
-        _require(_number(every) and 0.05 <= every <= 60 and limits.keys() <= _LIMITS, "invalid limits")
-        limits = Limits(**limits)
-        _require(limits.seconds < loop.get("limits", {}).get("timeout", 1), "the loop would not wait for an answer")
-        partial, request = document.get("partial", False), document.get("request", [])
-        _require(type(partial) is bool and type(request) is list, "invalid option")
-        correlator, policies = None, ()
-        if "correlations" in document:
-            correlator = Correlator.read(json.dumps(document["correlations"]))
-            policies = tuple(p["name"] for p in document["correlations"]["policies"])
-        selector, chosen = None, {}
-        if "skills" in document:
-            selector = SkillSelector.read(json.dumps(document["skills"]))
-            known = skills or {}
-            _require(all(s.skill in known for s in selector.skills), "no code for this skill")
-            chosen = {s.skill: (s, known[s.skill]) for s in selector.skills}
-        # The same policy decides whether a newer sample ends a turn and starts a review.
-        trigger = Registry().build({"version": 1, **loop.get("policies", {})}).trigger
-        parts = {"views": ContextBuilder.read(json.dumps(document["views"])), "correlator": correlator,
-                 "policies": policies, "selector": selector, "skills": chosen, "partial": partial,
-                 "changed": trigger.watch().changed, "request": tuple(request),
-                 "reasoning": document.get("reasoning", RULE),
-                 "actions": read_actions(json.dumps(document["actions"])) if "actions" in document else ()}
-        if "feedback" in document:
-            parts["feedback"] = dict(document["feedback"].items())
+        every, wait, limits = _read_limits(document, loop)
+        config = _read_config(document, loop, skills)
         if make is None:
             make = rest_sources({e["options"]["origin"] for e in loop["sources"] if e["type"] == "rest"})
         binder = ObservationBinder(context, rules, make, clock=clock)
         reader = _Current(binder, tuple(r.source_id for r in rules), Collector(*context.environment, (), clock))
-        return ContextReviews(parts, book, context, binder, reader, every=every, limits=limits, clock=clock,
-                              options={"wait": wait, "providers": providers})
+        return ContextReviews(config, book, context, binder, reader, every=every, limits=limits, clock=clock,
+                              options=_SessionOptions(wait=wait, providers=providers))
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("invalid configuration of the context reviews") from exc
+
+
+def _read_limits(document, loop):
+    limits = dict(document.get("limits", {}).items())
+    every, wait = limits.pop("every", 1), limits.pop("wait", 2)
+    _require(_number(every) and 0.05 <= every <= 60 and limits.keys() <= _LIMITS, "invalid limits")
+    limits = Limits(**limits)
+    _require(limits.seconds < loop.get("limits", {}).get("timeout", 1), "the loop would not wait for an answer")
+    return every, wait, limits
+
+
+def _read_config(document, loop, skills):
+    partial, request = document.get("partial", False), document.get("request", [])
+    _require(type(partial) is bool and type(request) is list, "invalid option")
+    correlator, policies = None, ()
+    if "correlations" in document:
+        correlator = Correlator.read(json.dumps(document["correlations"]))
+        policies = tuple(p["name"] for p in document["correlations"]["policies"])
+    selector, chosen = None, {}
+    if "skills" in document:
+        selector = SkillSelector.read(json.dumps(document["skills"]))
+        known = skills or {}
+        _require(all(s.skill in known for s in selector.skills), "no code for this skill")
+        chosen = {s.skill: (s, known[s.skill]) for s in selector.skills}
+    # The same policy decides whether a newer sample ends a turn and starts a review.
+    trigger = Registry().build({"version": 1, **loop.get("policies", {})}).trigger
+    return _ReviewConfig(
+        views=ContextBuilder.read(json.dumps(document["views"])),
+        correlator=correlator, policies=policies, selector=selector, skills=chosen,
+        partial=partial, changed=trigger.watch().changed, request=tuple(request),
+        reasoning=document.get("reasoning", RULE),
+        actions=read_actions(json.dumps(document["actions"])) if "actions" in document else (),
+        feedback=dict(document["feedback"].items()) if "feedback" in document else None,
+    )
 
 
 def _covered(rules, needs):

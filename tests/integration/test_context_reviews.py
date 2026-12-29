@@ -21,7 +21,8 @@ from agentic_orchestrator.context_example.model import answer
 from agentic_orchestrator.goal_lifecycle.goals import GoalBook, Proposal
 from agentic_orchestrator.observation.metrics import MetricObservation, NoSample
 from agentic_orchestrator.observation.sources import SourceRegistry
-from agentic_orchestrator.reasoning.reasoner import NoReply, Reply, Usage
+from agentic_orchestrator.reasoning.planner import Review
+from agentic_orchestrator.reasoning.reasoner import NoAdvice, NoReply, Reply, Usage
 from agentic_orchestrator.reasoning.context_reasoner import ContextProvider
 from agentic_orchestrator.runtime import context_reviews as cr
 from agentic_orchestrator.runtime.coordinator import ADVISERS, configure as coordinate
@@ -361,6 +362,23 @@ async def test_without_a_context_there_is_no_advice_and_no_guess(tmp_path):
         w.goal()
         entry = await w.result(reason="failed")
         assert entry["context"] == {"reason": "no-context"} and w.model.seen == [] and w.parts.status()["state"] == "waiting"
+
+
+@scenario
+async def test_only_the_next_observation_can_take_the_result_of_the_same_review(tmp_path):
+    adviser = Rig(tmp_path).parts  # before the first context is available
+    review = Review("g1", 1, "goal", "synthetic", "lab", time.time(), ())
+    unanswered = ({"reason": "unanswered"},) * 2
+
+    with pytest.raises(NoAdvice, match="no-context"):
+        await adviser(review)
+    assert adviser.observe(review) == ({"reason": "no-context"},) * 2
+    assert adviser.observe(review) == unanswered
+
+    with pytest.raises(NoAdvice, match="no-context"):
+        await adviser(review)
+    assert adviser.observe(replace(review)) == unanswered
+    assert adviser.observe(review) == unanswered
 
 
 @scenario

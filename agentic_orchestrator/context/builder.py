@@ -379,25 +379,35 @@ class _Selection:
             self._record("application", app, facts)
         # What a withheld app offers is withheld with it.
         offered = {app.name: self.ids.get(app.ref) for app in apps if not self._closed(app.ref)}
-        for kind, rows in (("measurement", self.found.measurements), ("operation", self.found.operations)):
-            for row in rows:
-                if row.controller != node.controller or row.app not in offered or not self.net.find(row.ref):
-                    continue
-                owner = offered[row.app]
-                nodes = row.nodes if kind == "operation" else (row.node,)
-                if node.node not in nodes:
-                    if not nodes and owner and kind in self.policy.kinds:
-                        self.open.add((owner, "operation-without-node"))
-                    continue
-                facts = {**({"application": owner} if owner else {}), **self._named(row.name)}
-                inputs = None
-                if kind == "operation":
-                    facts["access"], inputs = row.kind, self._inputs(row.schema)
-                    if inputs is not None:
-                        facts["inputs"] = inputs
-                name = self._record(kind, row, facts, (owner,) if owner else ())
-                if name and kind == "operation" and inputs is None:
-                    self.open.add((name, "inputs"))
+        self._offers(node, offered, "measurement", self.found.measurements)
+        self._offers(node, offered, "operation", self.found.operations)
+
+    def _offers(self, node, offered, kind, rows):
+        """Keep the order of the snapshot and the link to the app, if shown."""
+        for row in rows:
+            if row.controller != node.controller or row.app not in offered or not self.net.find(row.ref):
+                continue
+            owner = offered[row.app]
+            nodes = row.nodes if kind == "operation" else (row.node,)
+            if node.node not in nodes:
+                if not nodes and owner and kind in self.policy.kinds:
+                    self.open.add((owner, "operation-without-node"))
+                continue
+            facts = {**({"application": owner} if owner else {}), **self._named(row.name)}
+            needs = (owner,) if owner else ()
+            if kind == "operation":
+                self._operation(row, facts, needs)
+            else:
+                self._record(kind, row, facts, needs)
+
+    def _operation(self, row, facts, needs):
+        facts["access"] = row.kind
+        inputs = self._inputs(row.schema)
+        if inputs is not None:
+            facts["inputs"] = inputs
+        name = self._record("operation", row, facts, needs)
+        if name and inputs is None:
+            self.open.add((name, "inputs"))
 
     def _inputs(self, raw):
         """Describe simple inputs without any words of the schema, or return None."""
