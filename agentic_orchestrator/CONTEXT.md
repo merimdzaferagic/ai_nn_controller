@@ -313,4 +313,52 @@ This reads the controller's own copies and takes nothing from an app's queue. Th
 measurement tools are not used: they show only what still waits in such a queue, without time
 or identity. Nothing joins the message broker. The service does not start a binder itself.
 
-Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
+## As a graph
+
+`context.graph.graph(snapshot, now)` returns an immutable graph of everything that is current. It
+answers which apps, metrics and operations belong to a node, and what was stated about the
+connections between nodes:
+
+```python
+from agentic_orchestrator.context.graph import graph
+
+net = graph(found, 100)    # the snapshot from the first example
+print([a.name for a in net.applications("node:lab:3").items])    # ['Demo']
+print([m.name for m in net.measurements("node:lab:3").items])    # ['level']
+print(net.links("node:lab:3").items)                             # () because nobody stated any
+```
+
+| Question | Answer |
+|---|---|
+| `applications(node)`, `measurements(node)`, `operations(node)` | the records that name this node |
+| `nodes(ref)` | the nodes that an app, metric or operation names |
+| `edges(ref, *kinds)` | every edge with its kind, direction, claim and the record behind it |
+| `links(node, *kinds)` | only the stated relations between nodes |
+| `path(a, b, *kinds)` | a shortest chain of stated relations of exactly these kinds |
+| `crossings()` | the relations between two different known domains |
+| `domain(ref)` | the stated domain, or `None` |
+
+**Nothing is guessed.** Sharing an app, a controller, a domain or a similar name connects no
+nodes. A path has the status `stated`, `disputed`, `cut-off` or `unknown`. `unknown` means that
+nobody stated one, not that there is none. A stated path does not show that anything passes along
+it. An operation that names no node is not among `operations(node)`; `edges(app, "exposes")`
+has all of an app's operations.
+
+Relations that do not become edges are in `left_out` with their reason:
+
+| Reason | Meaning |
+|---|---|
+| `not-current`, `end-not-current` | the statement or one of its ends is expired or out of reach |
+| `disputed` | sources state different directions for the same pair and kind; none of them is used |
+| `not-declared` | only a reviewed profile may join two domains or controllers, or a node without a known domain |
+| `another-environment` | the ends belong to different environments |
+| `not-between-nodes`, `reserved-kind` | not a relation that this graph can hold |
+
+Answers have at most 256 items and `complete` says whether that was all. A path has at most
+`depth` steps (8, at most 16). A question about something unknown raises `ValueError`, so it is not
+mistaken for an empty answer.
+
+`MemoryGraphStore` keeps the newest snapshot and refuses an older one. Anything with the methods of
+`GraphStore` can replace it. There is no graph database.
+
+Run `python -m pytest -q tests/contracts/test_network_context.py tests/contracts/test_context_normalization.py tests/contracts/test_context_semantics.py tests/contracts/test_context_graph.py tests/integration/test_context_discovery.py tests/integration/test_context_service.py tests/integration/test_context_refresh.py tests/integration/test_context_bindings.py`.
