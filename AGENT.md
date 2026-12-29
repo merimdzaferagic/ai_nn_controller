@@ -74,6 +74,9 @@ before you name your own app in the guard's configuration.
 
 Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
 Their earlier import paths at the repository root still work.
+The [network context](agentic_orchestrator/CONTEXT.md) records what is known about the network. It is
+data and permits nothing.
+
 Every [shadow verdict](agentic_orchestrator/README.md#independent-shadow-admission)
 is non-authorizing. The [guarded dummy application](agentic_orchestrator/README.md#guarded-dummy-application)
 defaults to off and can change only a toy score with separate fixture approval.

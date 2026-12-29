@@ -61,7 +61,7 @@ CALLER_ONLY = {
 MOVED = {old: (f"{PACKAGE}.{new}", names.split())
          for old, (new, names) in (SHIPPED | CALLER_ONLY).items()}
 PACKAGES = {new.split(".")[0]: old in SHIPPED for old, (new, _) in (SHIPPED | CALLER_ONLY).items()}
-PACKAGES["runtime"] = True
+PACKAGES["runtime"] = PACKAGES["context"] = True
 IMAGE = {name for name, shipped in PACKAGES.items() if shipped}
 
 
