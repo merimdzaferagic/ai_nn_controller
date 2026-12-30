@@ -339,8 +339,9 @@ def test_the_collector_is_withdrawn_as_soon_as_the_context_no_longer_supports_it
     run(go())
 
 
-def test_a_controller_that_restarts_while_it_is_read_is_not_bound_until_a_coherent_reading():
-    """The real discovery and service, with two controllers. Only one of them restarts."""
+@pytest.mark.parametrize("stall", [None, "/apps", "/observations?limit=1"])
+def test_only_the_interrupted_controller_loses_its_bindings_until_a_coherent_reading(stall):
+    """The real discovery and service, with two controllers. Only one restarts or misses a closing check."""
     async def go():
         runs = {"lab": ["run-1"], "other": ["run-1"]}    # what the two checks of one reading see in turn
 
@@ -352,7 +353,8 @@ def test_a_controller_that_restarts_while_it_is_read_is_not_bound_until_a_cohere
             clock, origins = Clock(), {"lab": lab.origin, "other": other.origin}
             context = configure({
                 "version": 1, "environment": {"type": "synthetic", "id": "bench"}, "limits": {"retry": 0.05, "attempts": 100},
-                "sources": [{"type": "controller", "options": {"name": n, "origin": o}} for n, o in origins.items()]}, clock=clock)
+                "sources": [{"type": "controller", "options": {"name": n, "origin": o, "timeout": 0.5}}
+                            for n, o in origins.items()]}, clock=clock)
             rules = readers(rule(), rule(source_id="other-levels", controller="other"))
             binder = b.ObservationBinder(context, rules, rest_sources(list(origins.values())), clock=clock)
 
@@ -371,7 +373,12 @@ def test_a_controller_that_restarts_while_it_is_read_is_not_bound_until_a_cohere
             assert bound() == {"node:lab:3", "node:other:3"}
             before, kept = context.basis("measurement:lab:Demo:3:level"), context.basis("measurement:other:Demo:3:level")
 
-            runs["lab"] = ["run-1", "run-2"]
+            if stall:
+                page = lab.pages[stall]
+                first = page(1) if callable(page) else page
+                lab.pages[stall] = lambda count: first if count % 2 else "hang"
+            else:
+                runs["lab"] = ["run-1", "run-2"]
             await until("partial")
             assert binder.collector is None    # even before the next update
             await binder.update()
@@ -379,6 +386,8 @@ def test_a_controller_that_restarts_while_it_is_read_is_not_bound_until_a_cohere
             assert ("measurement:lab:Demo:3:level", "lost") in context.objections(before, partial=True)
             assert context.objections(kept, partial=True) == ()
 
+            if stall:
+                lab.pages[stall] = page
             runs["lab"] = ["run-2"]
             await until("ready")
             await binder.update()

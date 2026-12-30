@@ -100,7 +100,12 @@ no answer at all. Limits are 64 apps, 256 tools, 64 nodes per app and 256 names 
 
 The list of apps is read again at the end. An app whose state differs then has no state and the gap
 `changed`, so it does not count as running. An app that is no longer listed is left out. Apps outside
-the configured scope do not matter. If the controller restarts during a reading, or stops showing its
+the configured scope do not matter. Discovery reserves a fifth of the time left after the first listing
+for the closing checks. If app details time out, the details already read can still be used after
+those checks succeed. If the final list or the recheck of a known instance times out, that controller
+is unavailable until a new reading succeeds. Other controllers remain usable.
+
+If the controller restarts during a reading, or stops showing its
 instance ID, the answer is `unavailable` with the gap `changed`, because everything read belongs to a
 run that may be gone. `no-instance` alone means that the export is off, so a restart of the controller
 cannot be noticed and the answer is always partial.

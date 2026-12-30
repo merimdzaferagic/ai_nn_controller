@@ -153,7 +153,7 @@ class ControllerDiscovery:
         at, instance, apps, gaps = self._clock(), None, {}, set()
         me = ref("controller", self.name)
         try:
-            async with asyncio.timeout(self._timeout):
+            async with asyncio.timeout(self._timeout) as deadline:
                 total = await self._hello()
                 instance = await self._instance(gaps, me)
                 listed = await self._listing()
@@ -167,7 +167,13 @@ class ControllerDiscovery:
                         gaps.add((me, "too-many-apps"))
                         break
                     apps[name] = App(name, state)
-                await self._details(apps, gaps)
+                # Leave a fifth of the remaining time to validate even an incomplete list of details.
+                remaining = deadline.when() - asyncio.get_running_loop().time()
+                try:
+                    async with asyncio.timeout(remaining * 0.8):
+                        await self._details(apps, gaps)
+                except TimeoutError:
+                    gaps.add((me, "timeout"))
                 self._compare(listed, await self._listing(), apps, gaps, me)
                 # Last of all, so it covers everything above. Also asked if the list has changed.
                 ended = instance is not None and await self._instance(gaps, me) != instance
@@ -180,7 +186,8 @@ class ControllerDiscovery:
             status = "unavailable" if ended else "partial" if gaps else "complete"
         except TimeoutError:
             gaps.add((me, "timeout"))
-            status = "partial" if apps else "unavailable"
+            # The closing checks did not finish. No app from this reading can be trusted.
+            status = "unavailable"
         except Refused as exc:
             gaps.add((me, str(exc)))
             status = "unavailable"
