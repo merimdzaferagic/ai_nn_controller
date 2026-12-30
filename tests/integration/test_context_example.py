@@ -58,6 +58,41 @@ def test_the_skill_is_the_reviewed_one_and_is_off_with_the_service():
     assert (done.returncode, done.stdout) == (0, "Agentic Orchestrator disabled\n")
 
 
+@pytest.mark.parametrize("script", ["main.py", "context_example/main.py"])
+@pytest.mark.parametrize("value, code", [
+    (None, 0), ("false", 0),
+    *((value, 2) for value in ("", "TRUE", "False", "1", "0", "ture", " true", "true ", "true\n"))])
+def test_both_entry_points_read_the_switch_alike(script, value, code):
+    env = {} if value is None else {"AGENTIC_ORCHESTRATOR_ENABLED": value}
+    # This file does not exist, so a service that starts complains about it instead.
+    env["AGENTIC_COORDINATOR"] = "/missing.json"
+    done = subprocess.run([sys.executable, "-I", "-S", ROOT / "agentic_orchestrator" / script],
+                          capture_output=True, text=True, env=env, timeout=30)
+    said = ("Agentic Orchestrator disabled\n", "") if code == 0 else \
+        ("", "AGENTIC_ORCHESTRATOR_ENABLED must be true or false\n")
+    assert (done.returncode, done.stdout, done.stderr) == (code, *said)
+
+
+@pytest.mark.parametrize("value, code", [("true", 7), ("false", 0), (None, 0), ("yes", 2), ("", 2)])
+def test_only_true_starts_the_service_with_the_skill(value, code, monkeypatch):
+    from agentic_orchestrator.context_example import main
+    from agentic_orchestrator.runtime import service
+    started = []
+
+    class Stub:
+        def __init__(self, environment, *, skills):
+            started.append((environment, skills))
+
+        def run(self):
+            return 7
+    monkeypatch.setattr(service, "Service", Stub)
+    monkeypatch.delenv("AGENTIC_ORCHESTRATOR_ENABLED", raising=False)
+    if value is not None:
+        monkeypatch.setenv("AGENTIC_ORCHESTRATOR_ENABLED", value)
+    assert main.main() == code
+    assert started == ([(main.os.environ, {main.NAME: main.gain_check})] if value == "true" else [])
+
+
 # The model
 
 def test_the_model_speaks_over_http_and_refuses_what_it_does_not_know():
