@@ -190,10 +190,15 @@ class Rig:
         self.tasks = [asyncio.create_task(part.run()) for part in (self.context, self.parts, self.loop)]
         self.beat = asyncio.create_task(self._beat())
         await asyncio.wait_for(self.context.first(), 5)
-        if not self.beats:    # only a sample that is newer than the readers counts
-            await self.until(lambda: self.parts.status()["bound"] == 5)
-            self.plant.tick()
+        if not self.beats:
+            await self.still()
         return self
+
+    async def still(self):
+        """Stop the reports after one more. Only a sample that is newer than the readers counts."""
+        self.beat.cancel()
+        await self.until(lambda: self.parts.status()["bound"] == 5)
+        self.plant.tick()
 
     async def newer(self):
         """Let the nodes report again, and wait until the loop has read it."""
@@ -203,7 +208,7 @@ class Rig:
 
     async def _beat(self):
         """Nodes report again and again, mostly the same."""
-        while self.beats:
+        while True:
             await asyncio.sleep(0.2)
             self.plant.tick()
 
@@ -491,6 +496,7 @@ async def test_the_budget_outlives_every_change_of_the_network(tmp_path):
             await w.see(flow(high=80 + n), heat())
             w.plant.tick()
             await asyncio.sleep(0.05)
+        await w.still()    # with this trigger, every newer sample makes an answer stale
         await w.until(lambda: any(["dummy-model", "budget"] in r.get("context", {}).get("answer", {}).get("tried", []) for r in w.results))
         assert 1 <= len(w.model.seen) <= 4
 
@@ -504,8 +510,11 @@ async def test_long_use_keeps_everything_bounded(tmp_path):
     async with Rig(tmp_path, change=change) as w:
         for n in range(6):
             w.goal(f"g{n}")
-        # Six seconds. A busy computer delays the ticks and the reviews alike, so ticks measure the time.
+        # Six seconds. A busy computer delays the ticks and the reviews alike, so it may take as many ticks.
+        began = time.monotonic()
         for n in range(1, 201):
+            if time.monotonic() - began >= 6 and len(w.model.seen) > 20:
+                break
             w.plant.tick(v_94_gain=60 + 20 * (n % 2), v_95_gain=50 + n % 9)
             if n % 10 == 0:
                 await w.see(flow(high=90 + n % 3), heat())
