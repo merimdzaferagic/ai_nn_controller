@@ -3,7 +3,10 @@
 # the controllers, and publishes no port.
 services:
   agentic_orchestrator:
-    entrypoint: [python, -I, -S, /agentic_orchestrator/context_example/main.py]
+    # The service with the trusted code of the example. It reads no code from your checkout.
+    build:
+      context: .
+      dockerfile: context_example/Dockerfile
     environment:
       # Without a value here they come from your shell. Unset one to switch that part off.
       AGENTIC_NETWORK_CONTEXT:
@@ -19,15 +22,14 @@ services:
     pids_limit: 64
     volumes:
       - ${AGENTIC_CONTEXT_CONFIG:?set it to the config directory from prepare.py}:/config:ro
-      # Trusted code that the service image does not contain.
-      - ./context_example:/agentic_orchestrator/context_example:ro
-      - ./catalogue:/agentic_orchestrator/catalogue:ro
-      - ./shadow_example:/agentic_orchestrator/shadow_example:ro
       - goals:/state
       - context_feedback:/context-feedback
   dummy_model:
-    build: .
-    entrypoint: [python, -I, -S, /model.py, 0.0.0.0, "8080"]
+    build:
+      context: .
+      dockerfile: context_example/Dockerfile
+      target: model
+    command: [0.0.0.0, "8080"]
     networks: [model]
     read_only: true
     cap_drop: [ALL]
@@ -35,8 +37,6 @@ services:
       - no-new-privileges:true
     mem_limit: 128m
     pids_limit: 32
-    volumes:
-      - ./context_example/model.py:/model.py:ro
 networks:
   controllers:
     name: ${AGENTIC_CONTROLLER_NETWORK:?set it to the network of the controllers}

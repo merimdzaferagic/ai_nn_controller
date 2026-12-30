@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -136,7 +137,6 @@ def load(monkeypatch):
         monkeypatch.setenv("DUMMY_EDITION", edition)
         monkeypatch.setenv("AIC_OBSERVATIONS_PER_NODE", "5")
         return importlib.import_module(name)
-    monkeypatch.syspath_prepend(str(SHARED))    # only for one_shot, which the image copies
     monkeypatch.syspath_prepend(str(FOLDER))
     yield work
     for item, before in zip(shared, kept):
@@ -211,7 +211,74 @@ def test_the_real_heat_app_only_reads(load, monkeypatch):
 def test_the_image_lists_name_existing_files():
     for dockerfile in (FOLDER / "Dockerfile", FOLDER / "dummy_node/Dockerfile"):
         for line in re.findall(r"(?m)^COPY (.+) \S+$", dockerfile.read_text()):
-            assert all((ROOT / name).exists() for name in line.split()), line
+            assert all((ROOT / name).exists() for name in line.split() if not name.startswith("--")), line
+
+
+# The images. The modes of a checkout must not matter, so each file is copied with its own.
+
+def copied(dockerfile, stage=-1):
+    """Return the mode, source and path in the image of every file in one stage."""
+    for line in re.split(r"(?m)^FROM ", dockerfile.read_text())[stage].splitlines():
+        if line.startswith("COPY "):
+            mode, *sources, target = line.removeprefix("COPY ").split()
+            for source in sources:
+                yield mode, source, target if not target.endswith("/") else target + Path(source).name
+
+
+def test_the_image_has_every_file_with_its_own_mode():
+    files = [*copied(SCRIPTS / "Dockerfile"), *copied(SCRIPTS / "Dockerfile", 1)]
+    assert {mode for mode, *_ in files} == {"--chmod=0444"}
+    assert all((ROOT / "agentic_orchestrator" / source).is_file() for _, source, _ in files)
+    # It is the image of the service and only what the example adds.
+    service = {(source, target) for _, source, target in copied(ROOT / "agentic_orchestrator/Dockerfile")}
+    added = {(source, target) for _, source, target in copied(SCRIPTS / "Dockerfile")} - service
+    assert added == {
+        (name, f"/agentic_orchestrator/{name}") for name in (
+            "catalogue/__init__.py", "catalogue/consultant.py", "catalogue/skill_catalogue.py",
+            "shadow_example/feedback.py", "context_example/main.py", "context_example/report.py",
+            "context_example/skills/dummy-gain-check/SKILL.md")}
+    text, stock = ((path / "Dockerfile").read_text() for path in (SCRIPTS, ROOT / "agentic_orchestrator"))
+    assert stock.partition("USER ")[0] in text    # a new file of the service belongs in both
+    assert re.findall(r"(?m)^USER (.+)$", text) == ["10001:10001"] * 2
+    # COPY gives a new directory the mode of its files. Without this step nobody could enter it.
+    made = {str(folder) for _, name in added for folder in Path(name).relative_to("/agentic_orchestrator").parents} - {"."}
+    assert set(re.search(r"cd /agentic_orchestrator && chmod 0555 (.+)", text)[1].split()) == made
+
+
+def test_the_copied_files_are_enough_to_run(tmp_path):
+    for _, source, target in copied(SCRIPTS / "Dockerfile"):
+        path = tmp_path / target.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "agentic_orchestrator" / source, path)
+    run = lambda code, **env: subprocess.run([sys.executable, "-I", "-S", *code], capture_output=True, text=True, env=env, cwd=tmp_path)
+    folder = tmp_path / "agentic_orchestrator/context_example"
+    assert run([folder / "main.py"]).stdout == "Agentic Orchestrator disabled\n"
+    done = run([folder / "main.py"], AGENTIC_ORCHESTRATOR_ENABLED="true", AGENTIC_COORDINATOR="/missing.json")
+    assert done.returncode == 2 and "AGENTIC_COORDINATOR" in done.stderr and "Traceback" not in done.stderr
+    # The report finds all it imports. The skill is read and approved from the copied files.
+    done = run(["-c", f"""if True:
+        import runpy
+        runpy.run_path({str(folder / "report.py")!r})
+        build = runpy.run_path({str(folder / "main.py")!r})["gain_check"]
+        build.__globals__["ContextSkillConsultant"] = lambda book, *rest, **options: print(type(book).__name__)
+        build(None, None)"""])
+    assert (done.returncode, done.stdout, done.stderr) == (0, "Catalogue\n", "")
+
+
+def test_no_container_reads_code_from_the_checkout():
+    text = (ROOT / "agentic_orchestrator/compose.context.yaml").read_text()
+    mounts = re.findall(r"(?m)^      - (\S+):(/\S+)$", re.sub(r"\$\{[^}]*\}", "CONFIG", text))
+    assert mounts == [("CONFIG", "/config:ro"), ("goals", "/state"), ("context_feedback", "/context-feedback")]
+    assert text.count("dockerfile: context_example/Dockerfile") == 2 and "user:" not in text
+
+
+def test_the_apps_need_no_other_example():
+    for dockerfile in (FOLDER / "Dockerfile", FOLDER / "dummy_node/Dockerfile"):
+        text = dockerfile.read_text()
+        assert set(re.findall(r"control_applications/(\w+)/", text)) == {"context_example"}
+        assert re.findall(r"(?m)^COPY (?!--chmod=0444 )(\S+)", text) == re.findall(r"COPY (controller_components/\S+)", text)
+    # one_shot is made to be copied into an app. Keep the copy the same as the reviewed one.
+    assert (FOLDER / "one_shot.py").read_bytes() == (SHARED / "one_shot.py").read_bytes()
 
 
 def test_the_nodes_report_what_the_apps_read(monkeypatch):
