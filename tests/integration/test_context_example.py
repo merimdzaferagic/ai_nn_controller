@@ -4,12 +4,17 @@ import asyncio
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
 from http.server import HTTPServer
 
 import pytest
@@ -58,6 +63,41 @@ def test_the_skill_is_the_reviewed_one_and_is_off_with_the_service():
     assert (done.returncode, done.stdout) == (0, "Agentic Orchestrator disabled\n")
 
 
+@pytest.mark.parametrize("script", ["main.py", "context_example/main.py"])
+@pytest.mark.parametrize("value, code", [
+    (None, 0), ("false", 0),
+    *((value, 2) for value in ("", "TRUE", "False", "1", "0", "ture", " true", "true ", "true\n"))])
+def test_both_entry_points_read_the_switch_alike(script, value, code):
+    env = {} if value is None else {"AGENTIC_ORCHESTRATOR_ENABLED": value}
+    # This file does not exist, so a service that starts complains about it instead.
+    env["AGENTIC_COORDINATOR"] = "/missing.json"
+    done = subprocess.run([sys.executable, "-I", "-S", ROOT / "agentic_orchestrator" / script],
+                          capture_output=True, text=True, env=env, timeout=30)
+    said = ("Agentic Orchestrator disabled\n", "") if code == 0 else \
+        ("", "AGENTIC_ORCHESTRATOR_ENABLED must be true or false\n")
+    assert (done.returncode, done.stdout, done.stderr) == (code, *said)
+
+
+@pytest.mark.parametrize("value, code", [("true", 7), ("false", 0), (None, 0), ("yes", 2), ("", 2)])
+def test_only_true_starts_the_service_with_the_skill(value, code, monkeypatch):
+    from agentic_orchestrator.context_example import main
+    from agentic_orchestrator.runtime import service
+    started = []
+
+    class Stub:
+        def __init__(self, environment, *, skills):
+            started.append((environment, skills))
+
+        def run(self):
+            return 7
+    monkeypatch.setattr(service, "Service", Stub)
+    monkeypatch.delenv("AGENTIC_ORCHESTRATOR_ENABLED", raising=False)
+    if value is not None:
+        monkeypatch.setenv("AGENTIC_ORCHESTRATOR_ENABLED", value)
+    assert main.main() == code
+    assert started == ([(main.os.environ, {main.NAME: main.gain_check})] if value == "true" else [])
+
+
 # The model
 
 def test_the_model_speaks_over_http_and_refuses_what_it_does_not_know():
@@ -82,6 +122,86 @@ def test_the_model_speaks_over_http_and_refuses_what_it_does_not_know():
         server.server_close()
 
 
+@pytest.fixture
+def running():
+    """The model as its own process, like in its container."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    process = subprocess.Popen([sys.executable, "-I", "-S", ROOT / "agentic_orchestrator/context_example/model.py",
+                                "127.0.0.1", str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def sockets():
+        return sum(os.readlink(fd).startswith("socket:") for fd in Path(f"/proc/{process.pid}/fd").iterdir())
+
+    def probe():
+        with socket.create_connection(("127.0.0.1", port), timeout=20) as link:
+            link.sendall(b"POST / HTTP/1.0\r\n\r\n")
+            return link.makefile("rb").read()
+
+    def connect():
+        """Return a connection that the model has accepted. Before, it has only its listener."""
+        wait_for(lambda: sockets() == 1)
+        link = socket.create_connection(("127.0.0.1", port), timeout=20)
+        wait_for(lambda: sockets() == 2)
+        return link
+    try:
+        wait_for(probe)
+        yield process, connect, probe
+    finally:
+        process.kill()
+        process.communicate()
+
+
+def wait_for(ready):
+    end = time.monotonic() + 20
+    while True:
+        try:
+            if ready():
+                return
+        except OSError:
+            pass
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+def stopped(process):
+    """The exit code and all output. Docker would kill it after ten seconds."""
+    out, err = process.communicate(timeout=10)
+    return process.returncode, out, err
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_the_idle_model_stops_on_a_signal(running, number):
+    process, _, probe = running
+    process.send_signal(number)
+    assert stopped(process) == (0, b"", b"")
+    with pytest.raises(ConnectionRefusedError):
+        probe()
+
+
+@pytest.mark.parametrize("content, status", [
+    ({"network": {"items": []}}, b"200"), ({"private words": 1}, b"400")])
+def test_the_model_finishes_the_answer_in_progress(running, content, status):
+    process, connect, _ = running
+    body = json.dumps({"messages": [{"content": json.dumps(content)}]}).encode()
+    with connect() as link:
+        link.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:9])
+        process.send_signal(signal.SIGTERM)
+        link.sendall(body[9:])
+        reply = link.makefile("rb").read()
+    assert reply.split()[1] == status
+    assert stopped(process) == (0, b"", b"")
+
+
+def test_a_client_that_stalls_does_not_keep_the_model(running):
+    process, connect, _ = running
+    with connect() as link:
+        link.sendall(b"POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nword")
+        process.send_signal(signal.SIGTERM)
+        assert stopped(process) == (0, b"", b"")
+
+
 # The apps
 
 @pytest.fixture
@@ -101,7 +221,6 @@ def load(monkeypatch):
         monkeypatch.setenv("DUMMY_EDITION", edition)
         monkeypatch.setenv("AIC_OBSERVATIONS_PER_NODE", "5")
         return importlib.import_module(name)
-    monkeypatch.syspath_prepend(str(SHARED))    # only for one_shot, which the image copies
     monkeypatch.syspath_prepend(str(FOLDER))
     yield work
     for item, before in zip(shared, kept):
@@ -176,7 +295,74 @@ def test_the_real_heat_app_only_reads(load, monkeypatch):
 def test_the_image_lists_name_existing_files():
     for dockerfile in (FOLDER / "Dockerfile", FOLDER / "dummy_node/Dockerfile"):
         for line in re.findall(r"(?m)^COPY (.+) \S+$", dockerfile.read_text()):
-            assert all((ROOT / name).exists() for name in line.split()), line
+            assert all((ROOT / name).exists() for name in line.split() if not name.startswith("--")), line
+
+
+# The images. The modes of a checkout must not matter, so each file is copied with its own.
+
+def copied(dockerfile, stage=-1):
+    """Return the mode, source and path in the image of every file in one stage."""
+    for line in re.split(r"(?m)^FROM ", dockerfile.read_text())[stage].splitlines():
+        if line.startswith("COPY "):
+            mode, *sources, target = line.removeprefix("COPY ").split()
+            for source in sources:
+                yield mode, source, target if not target.endswith("/") else target + Path(source).name
+
+
+def test_the_image_has_every_file_with_its_own_mode():
+    files = [*copied(SCRIPTS / "Dockerfile"), *copied(SCRIPTS / "Dockerfile", 1)]
+    assert {mode for mode, *_ in files} == {"--chmod=0444"}
+    assert all((ROOT / "agentic_orchestrator" / source).is_file() for _, source, _ in files)
+    # It is the image of the service and only what the example adds.
+    service = {(source, target) for _, source, target in copied(ROOT / "agentic_orchestrator/Dockerfile")}
+    added = {(source, target) for _, source, target in copied(SCRIPTS / "Dockerfile")} - service
+    assert added == {
+        (name, f"/agentic_orchestrator/{name}") for name in (
+            "catalogue/__init__.py", "catalogue/consultant.py", "catalogue/skill_catalogue.py",
+            "shadow_example/feedback.py", "context_example/main.py", "context_example/report.py",
+            "context_example/skills/dummy-gain-check/SKILL.md")}
+    text, stock = ((path / "Dockerfile").read_text() for path in (SCRIPTS, ROOT / "agentic_orchestrator"))
+    assert stock.partition("USER ")[0] in text    # a new file of the service belongs in both
+    assert re.findall(r"(?m)^USER (.+)$", text) == ["10001:10001"] * 2
+    # COPY gives a new directory the mode of its files. Without this step nobody could enter it.
+    made = {str(folder) for _, name in added for folder in Path(name).relative_to("/agentic_orchestrator").parents} - {"."}
+    assert set(re.search(r"cd /agentic_orchestrator && chmod 0555 (.+)", text)[1].split()) == made
+
+
+def test_the_copied_files_are_enough_to_run(tmp_path):
+    for _, source, target in copied(SCRIPTS / "Dockerfile"):
+        path = tmp_path / target.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "agentic_orchestrator" / source, path)
+    run = lambda code, **env: subprocess.run([sys.executable, "-I", "-S", *code], capture_output=True, text=True, env=env, cwd=tmp_path)
+    folder = tmp_path / "agentic_orchestrator/context_example"
+    assert run([folder / "main.py"]).stdout == "Agentic Orchestrator disabled\n"
+    done = run([folder / "main.py"], AGENTIC_ORCHESTRATOR_ENABLED="true", AGENTIC_COORDINATOR="/missing.json")
+    assert done.returncode == 2 and "AGENTIC_COORDINATOR" in done.stderr and "Traceback" not in done.stderr
+    # The report finds all it imports. The skill is read and approved from the copied files.
+    done = run(["-c", f"""if True:
+        import runpy
+        runpy.run_path({str(folder / "report.py")!r})
+        build = runpy.run_path({str(folder / "main.py")!r})["gain_check"]
+        build.__globals__["ContextSkillConsultant"] = lambda book, *rest, **options: print(type(book).__name__)
+        build(None, None)"""])
+    assert (done.returncode, done.stdout, done.stderr) == (0, "Catalogue\n", "")
+
+
+def test_no_container_reads_code_from_the_checkout():
+    text = (ROOT / "agentic_orchestrator/compose.context.yaml").read_text()
+    mounts = re.findall(r"(?m)^      - (\S+):(/\S+)$", re.sub(r"\$\{[^}]*\}", "CONFIG", text))
+    assert mounts == [("CONFIG", "/config:ro"), ("goals", "/state"), ("context_feedback", "/context-feedback")]
+    assert text.count("dockerfile: context_example/Dockerfile") == 2 and "user:" not in text
+
+
+def test_the_apps_need_no_other_example():
+    for dockerfile in (FOLDER / "Dockerfile", FOLDER / "dummy_node/Dockerfile"):
+        text = dockerfile.read_text()
+        assert set(re.findall(r"control_applications/(\w+)/", text)) == {"context_example"}
+        assert re.findall(r"(?m)^COPY (?!--chmod=0444 )(\S+)", text) == re.findall(r"COPY (controller_components/\S+)", text)
+    # one_shot is made to be copied into an app. Keep the copy the same as the reviewed one.
+    assert (FOLDER / "one_shot.py").read_bytes() == (SHARED / "one_shot.py").read_bytes()
 
 
 def test_the_nodes_report_what_the_apps_read(monkeypatch):

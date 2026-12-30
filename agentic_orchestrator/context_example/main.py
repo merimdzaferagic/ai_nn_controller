@@ -40,9 +40,13 @@ SKILLS = {NAME: gain_check}
 
 
 def main():
-    if os.getenv("AGENTIC_ORCHESTRATOR_ENABLED", "false") != "true":
+    enabled = os.getenv("AGENTIC_ORCHESTRATOR_ENABLED", "false")
+    if enabled == "false":
         print("Agentic Orchestrator disabled")
         return 0
+    if enabled != "true":
+        print("AGENTIC_ORCHESTRATOR_ENABLED must be true or false", file=sys.stderr)
+        return 2
     from agentic_orchestrator.runtime.service import Service
     return Service(os.environ, skills=SKILLS).run()
 

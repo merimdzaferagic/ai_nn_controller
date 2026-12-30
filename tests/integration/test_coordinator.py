@@ -124,6 +124,12 @@ def run(test):
     return wrapped
 
 
+async def ticks(seconds):
+    """Wait in short steps. A busy computer delays them like the loop, so the loop gets its share of turns."""
+    for _ in range(round(seconds / 0.05)):
+        await asyncio.sleep(0.05)
+
+
 # Working
 
 @run
@@ -167,9 +173,10 @@ async def test_an_idle_loop_does_not_spin():
             real()
         s.loop._track = count
         await asyncio.sleep(0.1)
-        checks, began = 0, time.process_time()
-        await asyncio.sleep(1)
-        assert 5 <= checks <= 10 and time.process_time() - began < 0.3
+        checks, began, used = 0, time.monotonic(), time.process_time()
+        await ticks(1)
+        assert 5 <= checks <= (time.monotonic() - began) / 0.11 + 2    # pause and gap
+        assert time.process_time() - used < 0.3
 
 
 @run
@@ -182,10 +189,12 @@ async def test_a_storm_of_samples_is_checked_at_a_bounded_rate():
             checks += 1
             real()
         s.loop._track = count
+        began = time.monotonic()
         for n in range(400):
             s.probe.sample(10 + n % 2 * 5, "xy"[n % 2])
             await asyncio.sleep(0.001)
-        assert 2 <= checks <= 12
+        # A busy computer takes longer to send them all, so the bound is a rate.
+        assert 2 <= checks <= (time.monotonic() - began) / 0.1 + 2
         assert s.collector.intake.pending <= 2 and not s.collector.intake.degraded
 
 
@@ -206,9 +215,9 @@ async def test_a_source_that_is_not_followed_is_read_at_its_interval():
     async with Session(follow=()) as s:
         s.probe.sample(10)
         await s.until(lambda: ("a", "proposed", "goal") in s.seen)
-        reads = s.probe.reads
-        await asyncio.sleep(0.5)
-        assert 3 <= s.probe.reads - reads <= 6 and s.probe.streams == 0
+        reads, began = s.probe.reads, time.monotonic()
+        await ticks(0.5)
+        assert 3 <= s.probe.reads - reads <= (time.monotonic() - began) / 0.1 + 2 and s.probe.streams == 0
         s.probe.broken = True
         await s.until(lambda: s.seen[-1] == ("a", "observe", None))
         assert s.loop.status()["sources"]["probe"] == {"state": "unavailable", "reason": "failed", "given_up": False}

@@ -198,7 +198,7 @@ fallback rule answers.
 
 | What you see | Reason and remedy |
 | --- | --- |
-| The service stops with exit code 2 | The message names the kind of file. The file must be readable by user 10001 and not writable by its group or others. |
+| The service stops with exit code 2 | The message names the setting or the kind of file. A file must be readable by user 10001 and not writable by its group or others. |
 | A goal has no result, or `counts` shows `stale` | Another active goal for the same node comes first. Cancel it. |
 | `context.state` is `unavailable` | No controller answers. Check the network name and the origins in `context.json`. |
 | The gap `no-instance` | Set `AIC_OBSERVATIONS_PER_NODE` on the controller. |
@@ -215,6 +215,13 @@ fallback rule answers.
 
 * **Upgrade.** Build the new image. Without `AGENTIC_CONTEXT_REVIEWS` the loop, its log and its results are the
   same as before. No stored file changes its format.
+  * The example has images of its own that contain its code, so no source file is mounted and the modes of your
+    checkout do not matter. After a change to the code, create the containers again with `--build`, as in step 3.
+    A file of your own that mounts code at the old places still works.
+  * `AGENTIC_ORCHESTRATOR_ENABLED` must be `true` or `false`, as for the service itself. Before, the example took
+    any other value for `false`. Now it stops with exit code 2.
+  * The dummy model now ends by itself with exit code 0 when its container stops. An answer in progress gets
+    two seconds.
 * **Switch off.** Choose another `adviser` in `coordinator.json`, for example `deterministic`, and unset
   `AGENTIC_CONTEXT_REVIEWS`. If you also unset `AGENTIC_NETWORK_CONTEXT`, no controller is
   asked what it offers. Then create the container again:

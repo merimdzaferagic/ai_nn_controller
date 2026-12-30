@@ -119,9 +119,14 @@ class Model(ContextProvider):
 
 
 class Rig:
-    """The files of the example with stand-ins for the controllers, the model and the reviewer's process."""
+    """The files of the example with stand-ins for the controllers, the model and the reviewer's process.
 
-    def __init__(self, folder, *found, change=None, allowed=None, clock=time.time, skills=SKILLS, make=True):
+    The nodes report again and again. A sample that comes during a review rightly ends its admission, so a
+    test that needs an admitted review takes beat=False. Then there is one sample until the test calls tick().
+    """
+
+    def __init__(self, folder, *found, change=None, allowed=None, clock=time.time, skills=SKILLS, make=True, beat=True):
+        self.beats = beat
         self.folder, self.plant, self.model, self.lines, self.clock = folder, Plant(), Model(), [], clock
         self.files = {k.split("/")[1].split(".")[0]: deepcopy(v) for k, v in example.documents("t" * 40, ("http://a",) * 3).items()}
         self.loop_doc, self.doc = self.files["coordinator"], self.files["reviews"]
@@ -185,7 +190,21 @@ class Rig:
         self.tasks = [asyncio.create_task(part.run()) for part in (self.context, self.parts, self.loop)]
         self.beat = asyncio.create_task(self._beat())
         await asyncio.wait_for(self.context.first(), 5)
+        if not self.beats:
+            await self.still()
         return self
+
+    async def still(self):
+        """Stop the reports after one more. Only a sample that is newer than the readers counts."""
+        self.beat.cancel()
+        await self.until(lambda: self.parts.status()["bound"] == 5)
+        self.plant.tick()
+
+    async def newer(self):
+        """Let the nodes report again, and wait until the loop has read it."""
+        self.plant.tick()
+        name = f"flow-meter-94-gain-{self.plant.ticks}"
+        await self.until(lambda: name in {getattr(r, "observation_id", None) for r in self.loop._collector.shown})
 
     async def _beat(self):
         """Nodes report again and again, mostly the same."""
@@ -216,7 +235,7 @@ def scenario(test):
 
 @scenario
 async def test_a_goal_leads_to_a_reviewed_recommendation_and_what_came_of_it(tmp_path):
-    async with Rig(tmp_path) as w:
+    async with Rig(tmp_path, beat=False) as w:
         w.goal()
         entry = await w.result()
         found = entry["context"]
@@ -239,7 +258,7 @@ async def test_a_goal_leads_to_a_reviewed_recommendation_and_what_came_of_it(tmp
 
 @scenario
 async def test_the_log_has_no_words_values_or_addresses(tmp_path):
-    async with Rig(tmp_path) as w:
+    async with Rig(tmp_path, beat=False) as w:
         w.goal()
         await w.result()
         line = next(json.loads(x) for x in w.lines if '"proposed"' in x)
@@ -253,7 +272,7 @@ async def test_the_log_has_no_words_values_or_addresses(tmp_path):
 
 @scenario
 async def test_the_reviewer_and_the_desk_see_the_readings_of_the_loop_only(tmp_path):
-    async with Rig(tmp_path) as w:
+    async with Rig(tmp_path, beat=False) as w:
         w.goal()
         entry = await w.result()
         assert all(ref.startswith("flow-meter-") for ref in entry["evidence"] + [ref for ref, _ in entry["action"]["evidence"]])
@@ -263,7 +282,7 @@ async def test_the_reviewer_and_the_desk_see_the_readings_of_the_loop_only(tmp_p
 
 @scenario
 async def test_what_came_of_it_reaches_a_later_turn_as_history(tmp_path):
-    async with Rig(tmp_path) as w:
+    async with Rig(tmp_path, beat=False) as w:
         w.goal()
         run = (await w.result())["run"]
         w.plant.tick(v_94_gain=50)
@@ -273,6 +292,33 @@ async def test_what_came_of_it_reaches_a_later_turn_as_history(tmp_path):
         assert told.outcome == "satisfied"
         await w.result(check=lambda r: r["run"] != run)
         assert "history" in {i["kind"] for i in w.model.seen[-1]["items"]}
+
+
+@pytest.mark.parametrize("moment, verdict, reason", [("answer", "abstain", "evidence"), ("review", "deny", "superseded")])
+@scenario
+async def test_a_newer_sample_during_a_review_ends_its_admission(tmp_path, moment, verdict, reason):
+    # The wait below must not become a timeout of the reviewer.
+    async with Rig(tmp_path, change=lambda rig: rig.loop_doc["limits"].update(assure=5), beat=False) as w:
+        async def during(turn):
+            if turn == 2:
+                await w.newer()
+
+        async def wait():
+            w.reviewer.wait = None
+            await w.newer()
+        if moment == "answer":
+            w.model.during = during
+        else:
+            w.reviewer.wait = wait
+        w.goal()
+        entry = await w.result()
+        assert (entry["decision"]["verdict"], entry["decision"]["reason"]) == (verdict, reason)
+        assert entry["decision"]["authorized"] is False and "action" not in entry
+        one, = entry["context"]["recommendations"]
+        assert (one["request"], one["reason"], one["authorized"]) == (None, "no-request", False)
+        w.plant.tick(v_94_gain=80)    # a real change is reviewed again, now without a newer sample
+        later = await w.result(check=lambda r: r["run"] != entry["run"])
+        assert later["decision"]["verdict"] == "admit" and later["action"]
 
 
 # The network changes
@@ -383,7 +429,7 @@ async def test_only_the_next_observation_can_take_the_result_of_the_same_review(
 
 @scenario
 async def test_a_feedback_store_that_fails_changes_no_review(tmp_path):
-    async with Rig(tmp_path, change=lambda rig: rig.doc["feedback"].update(history=False)) as w:
+    async with Rig(tmp_path, change=lambda rig: rig.doc["feedback"].update(history=False), beat=False) as w:
         (tmp_path / "feedback").rename(tmp_path / "gone")
         w.goal()
         entry = await w.result(check=lambda r: "noted" in r["context"])
@@ -396,7 +442,7 @@ async def test_a_feedback_store_that_fails_changes_no_review(tmp_path):
 async def test_the_reviewer_has_the_last_word(tmp_path):
     allowed = example.rules()
     allowed["rules"][0]["limits"][0]["high"] = 40
-    async with Rig(tmp_path, allowed=allowed) as w:
+    async with Rig(tmp_path, allowed=allowed, beat=False) as w:
         w.goal()
         entry = await w.result()
         assert entry["decision"]["verdict"] != "admit" and "action" not in entry
@@ -450,6 +496,7 @@ async def test_the_budget_outlives_every_change_of_the_network(tmp_path):
             await w.see(flow(high=80 + n), heat())
             w.plant.tick()
             await asyncio.sleep(0.05)
+        await w.still()    # with this trigger, every newer sample makes an answer stale
         await w.until(lambda: any(["dummy-model", "budget"] in r.get("context", {}).get("answer", {}).get("tried", []) for r in w.results))
         assert 1 <= len(w.model.seen) <= 4
 
@@ -463,10 +510,11 @@ async def test_long_use_keeps_everything_bounded(tmp_path):
     async with Rig(tmp_path, change=change) as w:
         for n in range(6):
             w.goal(f"g{n}")
-        end = time.monotonic() + 6
-        n = 0
-        while time.monotonic() < end:
-            n += 1
+        # Six seconds. A busy computer delays the ticks and the reviews alike, so it may take as many ticks.
+        began = time.monotonic()
+        for n in range(1, 201):
+            if time.monotonic() - began >= 6 and len(w.model.seen) > 20:
+                break
             w.plant.tick(v_94_gain=60 + 20 * (n % 2), v_95_gain=50 + n % 9)
             if n % 10 == 0:
                 await w.see(flow(high=90 + n % 3), heat())
