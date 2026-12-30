@@ -8,9 +8,13 @@ python model.py [HOST PORT]
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import signal
 import sys
+import threading
 
 LARGEST = 1 << 20
+GRACE = 2    # seconds for an answer in progress. Docker waits 10 before it kills.
+STOP = {signal.SIGINT, signal.SIGTERM}
 
 
 def answer(network):
@@ -68,6 +72,21 @@ class Handler(BaseHTTPRequestHandler):
         """Do not log what is asked."""
 
 
+class Server(HTTPServer):
+    """Answers one request at a time until a signal to stop."""
+
+    def run(self):
+        # The first process of a container gets no signal that it does not ask for. Another thread
+        # serves, because shutdown() waits for it, and a client that stalls could hold it forever.
+        serving = threading.Thread(target=self.serve_forever, daemon=True)
+        serving.start()
+        signal.sigwait(STOP)
+        threading.Thread(target=self.shutdown, daemon=True).start()
+        serving.join(GRACE)
+        self.server_close()
+
+
 if __name__ == "__main__":
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOP)    # before the first thread, so that none is lost
     host, port = sys.argv[1:] or ("127.0.0.1", "8080")
-    HTTPServer((host, int(port)), Handler).serve_forever()
+    Server((host, int(port)), Handler).run()

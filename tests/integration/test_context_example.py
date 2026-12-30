@@ -4,13 +4,17 @@ import asyncio
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
 from http.server import HTTPServer
 
 import pytest
@@ -116,6 +120,86 @@ def test_the_model_speaks_over_http_and_refuses_what_it_does_not_know():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def running():
+    """The model as its own process, like in its container."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    process = subprocess.Popen([sys.executable, "-I", "-S", ROOT / "agentic_orchestrator/context_example/model.py",
+                                "127.0.0.1", str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def sockets():
+        return sum(os.readlink(fd).startswith("socket:") for fd in Path(f"/proc/{process.pid}/fd").iterdir())
+
+    def probe():
+        with socket.create_connection(("127.0.0.1", port), timeout=20) as link:
+            link.sendall(b"POST / HTTP/1.0\r\n\r\n")
+            return link.makefile("rb").read()
+
+    def connect():
+        """Return a connection that the model has accepted. Before, it has only its listener."""
+        wait_for(lambda: sockets() == 1)
+        link = socket.create_connection(("127.0.0.1", port), timeout=20)
+        wait_for(lambda: sockets() == 2)
+        return link
+    try:
+        wait_for(probe)
+        yield process, connect, probe
+    finally:
+        process.kill()
+        process.communicate()
+
+
+def wait_for(ready):
+    end = time.monotonic() + 20
+    while True:
+        try:
+            if ready():
+                return
+        except OSError:
+            pass
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+def stopped(process):
+    """The exit code and all output. Docker would kill it after ten seconds."""
+    out, err = process.communicate(timeout=10)
+    return process.returncode, out, err
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_the_idle_model_stops_on_a_signal(running, number):
+    process, _, probe = running
+    process.send_signal(number)
+    assert stopped(process) == (0, b"", b"")
+    with pytest.raises(ConnectionRefusedError):
+        probe()
+
+
+@pytest.mark.parametrize("content, status", [
+    ({"network": {"items": []}}, b"200"), ({"private words": 1}, b"400")])
+def test_the_model_finishes_the_answer_in_progress(running, content, status):
+    process, connect, _ = running
+    body = json.dumps({"messages": [{"content": json.dumps(content)}]}).encode()
+    with connect() as link:
+        link.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:9])
+        process.send_signal(signal.SIGTERM)
+        link.sendall(body[9:])
+        reply = link.makefile("rb").read()
+    assert reply.split()[1] == status
+    assert stopped(process) == (0, b"", b"")
+
+
+def test_a_client_that_stalls_does_not_keep_the_model(running):
+    process, connect, _ = running
+    with connect() as link:
+        link.sendall(b"POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nword")
+        process.send_signal(signal.SIGTERM)
+        assert stopped(process) == (0, b"", b"")
 
 
 # The apps

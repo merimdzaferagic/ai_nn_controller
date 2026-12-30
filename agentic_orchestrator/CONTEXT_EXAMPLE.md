@@ -220,6 +220,8 @@ fallback rule answers.
     A file of your own that mounts code at the old places still works.
   * `AGENTIC_ORCHESTRATOR_ENABLED` must be `true` or `false`, as for the service itself. Before, the example took
     any other value for `false`. Now it stops with exit code 2.
+  * The dummy model now ends by itself with exit code 0 when its container stops. An answer in progress gets
+    two seconds.
 * **Switch off.** Choose another `adviser` in `coordinator.json`, for example `deterministic`, and unset
   `AGENTIC_CONTEXT_REVIEWS`. If you also unset `AGENTIC_NETWORK_CONTEXT`, no controller is
   asked what it offers. Then create the container again:
