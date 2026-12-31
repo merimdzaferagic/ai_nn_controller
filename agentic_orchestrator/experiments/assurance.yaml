@@ -1,0 +1,29 @@
+# Reasoning and an independent second opinion, by another model. Nothing is suggested.
+version: 1
+enabled: true
+inspection: true
+controllers:
+  - name: lab
+    origin: "http://aic_server:8000"
+    nodes: [3, 8]
+    metrics:
+      - {field: gain, unit: dB, time: sent}
+operators:
+  - name: alice
+    token_env: ALICE_TOKEN
+models:
+  default:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: example-model
+    timeout: 15
+  reviewer:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: another-model
+    timeout: 15
+stages:
+  reasoner:
+    enabled: true
+  assurance:
+    enabled: true
+    mode: llm
+    model: reviewer
