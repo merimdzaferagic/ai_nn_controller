@@ -1,0 +1,142 @@
+# Every setting of the Agentic Orchestrator with its default value.
+# Your own file needs only the version and what you change. The guide explains them.
+# Nothing runs with this file: the service and every optional stage are off.
+version: 1
+enabled: false          # true starts the service
+profile: none           # none, or minimal: intent, tools and reasoner on, observe only
+description: null       # your own note, up to 500 characters
+inspection: false       # true serves the local read-only status page
+
+environment:            # the label of every reading
+  type: synthetic       # physical, simulated, twin or synthetic
+  name: experiment
+
+# What may be read. The nodes you list are the whole scope of the experiment.
+# - name: lab
+#   origin: "http://aic_server:8000"
+#   nodes: [3, 8]
+#   enabled: true
+#   metrics: []         # what a value means, see the guide
+controllers: []
+
+# Who may enter goals. Give one of token_file, token_env and token_sha256.
+# - name: alice
+#   token_file: /config/alice.token
+operators: []
+
+goals:                  # used when an operator does not say it
+  lifetime: 3600        # seconds
+  priority: 50          # 0 to 100
+  budget: 20            # reviews
+
+# Models by name. A stage uses `default` unless it names another one.
+# default:
+#   provider: chat-completions
+#   endpoint: "http://model:8080/v1/chat/completions"
+#   model: example-model
+#   api_key_file: null  # or api_key_env. Never write the key itself here
+#   api_key_env: null
+#   input_price: 0      # per million tokens
+#   output_price: 0
+#   output: json_schema # or json_object, text
+#   effort: false       # true if the endpoint accepts a reasoning effort
+#   concurrency: 1
+#   retries: 1
+#   goal_text: true     # false keeps the words of a goal from this model
+models: {}
+
+context:                # discovery of nodes, apps, tools and metrics
+  every: 20             # seconds between two looks
+  wait: 30              # seconds for one look
+  attempts: 20          # failures in a row before it gives up
+  freshness: 900        # seconds that an unreachable part stays known
+
+review:                 # one look at one goal
+  interval: 60          # seconds between two reviews of a goal
+  timeout: 45           # seconds for one review
+  retry: 5              # seconds before a failed review is tried again
+  retries: 3
+  freshness: 120        # seconds after which a reading no longer counts
+
+budgets:                # all model calls of one session together
+  input_tokens: 1000000
+  output_tokens: 100000
+  cost_micros: 0        # millionths of your currency. 0 allows only models without a price
+  reviews: 256
+
+persistence:            # directories that survive a restart. null keeps the state in memory
+  goals: null
+  context: null
+  journal: null
+  memory: null
+
+# Optional stages. mode is llm (ask a model), deterministic (fixed rules) or manual (an operator).
+stages:
+  intent:               # a plain request becomes a goal
+    enabled: false
+    mode: llm
+    model: default
+    activation: manual  # automatic only for a clear request in scope
+  tools:                # read-only controller tools for the reasoner
+    enabled: false
+    mode: llm
+    kinds: [read, inspection]
+    apps: []            # empty: every app in scope
+    rounds: 4
+    calls: 8
+    seconds: 5          # for one call
+    result_bytes: 8192
+  reasoner:             # judges the evidence of a goal
+    enabled: false
+    mode: llm
+    model: default
+    fallback: none      # deterministic answers with fixed rules if the model fails
+    timeout: 30
+    input_tokens: 32000 # the most for one answer
+    output_tokens: 2000
+    cost_micros: 0
+  planning:             # suggests a reviewed operation and never carries it out
+    enabled: false
+    mode: llm
+    model: default
+    operations: []
+  twin:                 # asks an isolated simulation about a suggestion
+    enabled: false
+    mode: deterministic
+    model: default
+    adapter: simulation # or socket, a separate container
+    socket: null
+    options: {}
+  assurance:            # an independent second opinion. Off never means approved
+    enabled: false
+    mode: deterministic
+    model: default
+    socket: null
+    rules: []
+  governance:           # policies for requests to a person
+    enabled: false
+    mode: manual        # or deterministic
+    policies: []
+  memory:               # earlier results for the next review
+    enabled: false
+    backend: memory     # or file
+    entries: 64
+    lifetime: 2592000
+    notes: []
+  skills:               # reviewed skills
+    enabled: false
+    mode: deterministic
+    model: default
+    skills: []
+  correlation:          # compares measurements of related nodes
+    enabled: false
+    units: []
+    policies: []
+  evaluation:           # compares a later reading with what was expected
+    enabled: false
+    mode: deterministic
+    model: default
+    window: 60
+  learning:             # gives earlier evaluations to the next review
+    enabled: false
+    strategy: lessons

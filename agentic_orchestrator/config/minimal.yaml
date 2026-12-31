@@ -1,0 +1,16 @@
+# The smallest useful experiment: ask in plain words, let the model read, get an answer.
+# Copy this file, then change the addresses, the nodes and the model. It never sends a command.
+version: 1
+enabled: true
+profile: minimal
+controllers:
+  - name: lab
+    origin: "http://aic_server:8000"
+    nodes: [3, 8]
+operators:
+  - name: alice
+    token_file: /config/alice.token
+models:
+  default:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: example-model

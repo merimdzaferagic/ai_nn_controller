@@ -1,0 +1,320 @@
+"""Every setting of the service, with its default. defaults.yaml shows the same as a file.
+
+All optional stages are off. A stage says how its decision is made: "llm" asks a model from
+`models`, "deterministic" uses fixed rules and "manual" waits for an operator.
+"""
+
+from dataclasses import dataclass, fields
+
+from .fields import (count, Data, data, exactly, flag, Invalid, items, matching, name, node, number, one_of,
+                     option, optional, part, path, table, text)
+
+VERSION = 1
+MODES = "llm", "deterministic", "manual"
+ENVIRONMENTS = "physical", "simulated", "twin", "synthetic"
+_HOST = r"https?://[A-Za-z0-9][A-Za-z0-9._-]{0,252}(:[0-9]{1,5})?"
+_ADDRESS = matching(_HOST, "http(s)://host:port without user, path or query")
+_ENDPOINT = matching(_HOST + r"(/[A-Za-z0-9._~-]+)+", "http(s)://host:port/path without user or query")
+_VARIABLE = matching(r"[A-Za-z_][A-Za-z0-9_]{0,127}", "the name of an environment variable")
+_DIGEST = matching(r"[0-9a-f]{64}", "a SHA-256 in lower case")
+_MODEL = matching(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", "the name of a model")
+_TOOLS = "read", "inspection"
+
+
+def _sources(place, *values, needed):
+    """Refuse more than one place for a secret, and none if it is needed."""
+    given = sum(value is not None for value in values)
+    if given > 1 or needed and not given:
+        raise Invalid(place, "give exactly one place for the secret")
+
+
+@dataclass(frozen=True, slots=True)
+class Environment:
+    """What the measured network is. Every reading carries this label."""
+
+    type: str = option(one_of(*ENVIRONMENTS), "synthetic")
+    name: str = option(name, "experiment")
+
+
+@dataclass(frozen=True, slots=True)
+class Controller:
+    """One controller and the nodes that this experiment may read. Other nodes stay out of scope."""
+
+    name: str = option(name)
+    origin: str = option(_ADDRESS)
+    nodes: tuple[str, ...] = option(items(node, unique="", most=256))
+    enabled: bool = option(flag, True)
+    metrics: Data = option(data(list), Data("[]"))    # what a value means, if a reviewer needs it
+
+
+@dataclass(frozen=True, slots=True)
+class Operator:
+    """A person who may use the local goal intake for the nodes above."""
+
+    name: str = option(name)
+    token_file: str | None = option(optional(path), None, secret=True)
+    token_env: str | None = option(optional(_VARIABLE), None, secret=True)
+    token_sha256: str | None = option(optional(_DIGEST), None, secret=True)
+
+    def __post_init__(self):
+        _sources("", self.token_file, self.token_env, self.token_sha256, needed=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Goals:
+    """What a goal gets if the operator does not say it."""
+
+    lifetime: float = option(number(1, 30 * 86400), 3600)
+    priority: int = option(count(0, 100), 50)
+    budget: int = option(count(1, 1024), 20)
+
+
+@dataclass(frozen=True, slots=True)
+class Model:
+    """One model at one address. Prices are per million tokens."""
+
+    name: str = option(name, key=True)
+    model: str = option(_MODEL)
+    endpoint: str = option(_ENDPOINT)
+    provider: str = option(one_of("chat-completions"), "chat-completions")
+    api_key_file: str | None = option(optional(path), None, secret=True)
+    api_key_env: str | None = option(optional(_VARIABLE), None, secret=True)
+    input_price: float = option(number(0, 10**6), 0)
+    output_price: float = option(number(0, 10**6), 0)
+    output: str = option(one_of("json_schema", "json_object", "text"), "json_schema")
+    effort: bool = option(flag, False)
+    concurrency: int = option(count(1, 8), 1)
+    retries: int = option(count(0, 3), 1)
+    goal_text: bool = option(flag, True)    # whether the words of a goal may be sent to it
+
+    def __post_init__(self):
+        _sources("", self.api_key_file, self.api_key_env, needed=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Context:
+    """Discovery of nodes, apps, tools and metrics at the controllers."""
+
+    every: float = option(number(0.05, 3600), 20)
+    wait: float = option(number(0.05, 120), 30)
+    attempts: int = option(count(1, 100), 20)
+    freshness: float = option(number(1, 86400), 900)    # how long an unreachable part stays known
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    """When a goal is looked at again, and how long one look may take."""
+
+    interval: float = option(number(1, 86400), 60)
+    timeout: float = option(number(0.1, 60), 45)
+    retry: float = option(number(0.05, 3600), 5)
+    retries: int = option(count(0, 100), 3)
+    freshness: float = option(number(0.1, 3600), 120)    # the oldest reading that still counts
+
+
+@dataclass(frozen=True, slots=True)
+class Budgets:
+    """The most that all model calls of one session may use together."""
+
+    input_tokens: int = option(count(0, 10**9), 1_000_000)
+    output_tokens: int = option(count(0, 10**9), 100_000)
+    cost_micros: int = option(count(0, 10**12), 0)    # 0 allows only models without a price
+    reviews: int = option(count(1, 1024), 256)
+
+
+@dataclass(frozen=True, slots=True)
+class Persistence:
+    """Directories that survive a restart. Without one, the part keeps its state in memory only."""
+
+    goals: str | None = option(optional(path), None)
+    context: str | None = option(optional(path), None)
+    journal: str | None = option(optional(path), None)
+    memory: str | None = option(optional(path), None)
+
+
+# Stages
+
+@dataclass(frozen=True, slots=True)
+class Intent:
+    """Turns an operator's plain request into a goal."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "llm")
+    model: str = option(name, "default")
+    activation: str = option(one_of("manual", "automatic"), "manual")
+
+
+@dataclass(frozen=True, slots=True)
+class Tools:
+    """Read-only controller tools that a reasoner may use. The lists can only remove tools."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "llm")
+    kinds: tuple[str, ...] = option(items(one_of(*_TOOLS), unique=""), _TOOLS)
+    apps: tuple[str, ...] = option(items(name, unique=""), ())    # empty means every app in scope
+    rounds: int = option(count(1, 16), 4)
+    calls: int = option(count(1, 64), 8)
+    seconds: float = option(number(0.1, 30), 5)    # for one call
+    result_bytes: int = option(count(256, 65536), 8192)
+
+
+@dataclass(frozen=True, slots=True)
+class Reasoner:
+    """Judges the evidence of one goal. It advises and has no way to act."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "llm")
+    model: str = option(name, "default")
+    fallback: str = option(one_of("none", "deterministic"), "none")
+    timeout: float = option(number(0.1, 60), 30)
+    input_tokens: int = option(count(1, 10**6), 32_000)    # the most for one answer
+    output_tokens: int = option(count(1, 10**6), 2_000)
+    cost_micros: int = option(count(0, 10**9), 0)
+
+
+@dataclass(frozen=True, slots=True)
+class Planning:
+    """Suggests one of the reviewed operations below. It never carries one out."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "llm")
+    model: str = option(name, "default")
+    operations: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Twin:
+    """Asks a separate, isolated simulation about a suggestion."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "deterministic")
+    model: str = option(name, "default")
+    adapter: str = option(one_of("simulation", "socket"), "simulation")
+    socket: str | None = option(optional(path), None)
+    options: Data = option(data(dict), Data())
+
+
+@dataclass(frozen=True, slots=True)
+class Assurance:
+    """An independent second opinion on a decision. Off never means approved."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "deterministic")
+    model: str = option(name, "default")
+    socket: str | None = option(optional(path), None)
+    rules: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Governance:
+    """Policies for what may be asked of a person. The existing guard keeps its own checks."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of("deterministic", "manual"), "manual")
+    policies: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Memory:
+    """Earlier results for the next review. They are history and never evidence."""
+
+    enabled: bool = option(flag, False)
+    backend: str = option(one_of("memory", "file"), "memory")
+    entries: int = option(count(1, 1024), 64)
+    lifetime: float = option(number(1, 366 * 86400), 30 * 86400)
+    notes: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Skills:
+    """Reviewed skills for the reasoner."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "deterministic")
+    model: str = option(name, "default")
+    skills: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Correlation:
+    """Compares measurements of related nodes."""
+
+    enabled: bool = option(flag, False)
+    units: Data = option(data(list), Data("[]"))
+    policies: Data = option(data(list), Data("[]"))
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    """Compares a later reading with what a decision expected."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of(*MODES), "deterministic")
+    model: str = option(name, "default")
+    window: float = option(number(1, 86400), 60)
+
+
+@dataclass(frozen=True, slots=True)
+class Learning:
+    """Gives earlier evaluations to the next review. It changes no model, rule or simulation."""
+
+    enabled: bool = option(flag, False)
+    strategy: str = option(one_of("lessons"), "lessons")
+
+
+@dataclass(frozen=True, slots=True)
+class Stages:
+    intent: Intent = option(part(Intent), Intent())
+    tools: Tools = option(part(Tools), Tools())
+    reasoner: Reasoner = option(part(Reasoner), Reasoner())
+    planning: Planning = option(part(Planning), Planning())
+    twin: Twin = option(part(Twin), Twin())
+    assurance: Assurance = option(part(Assurance), Assurance())
+    governance: Governance = option(part(Governance), Governance())
+    memory: Memory = option(part(Memory), Memory())
+    skills: Skills = option(part(Skills), Skills())
+    correlation: Correlation = option(part(Correlation), Correlation())
+    evaluation: Evaluation = option(part(Evaluation), Evaluation())
+    learning: Learning = option(part(Learning), Learning())
+
+    @property
+    def enabled(self):
+        return tuple(f.name for f in fields(self) if getattr(self, f.name).enabled)
+
+
+# What a profile switches on. The file can still change every setting. No profile enables the service.
+PROFILES = {
+    "none": {},
+    # An operator's words become a goal at once, because nothing in this profile can act.
+    "minimal": {"stages": {"intent": {"enabled": True, "activation": "automatic"},
+                           "tools": {"enabled": True}, "reasoner": {"enabled": True}}},
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    version: int = option(exactly(VERSION), VERSION)
+    enabled: bool = option(flag, False)
+    profile: str = option(one_of(*PROFILES), "none")
+    description: str | None = option(optional(text(500)), None)
+    inspection: bool = option(flag, False)
+    environment: Environment = option(part(Environment), Environment())
+    controllers: tuple[Controller, ...] = option(items(part(Controller), unique="name", most=16), ())
+    operators: tuple[Operator, ...] = option(items(part(Operator), unique="name"), ())
+    goals: Goals = option(part(Goals), Goals())
+    models: tuple[Model, ...] = option(table(Model, most=8), ())
+    context: Context = option(part(Context), Context())
+    review: Review = option(part(Review), Review())
+    budgets: Budgets = option(part(Budgets), Budgets())
+    persistence: Persistence = option(part(Persistence), Persistence())
+    stages: Stages = option(part(Stages), Stages())
+
+    def __post_init__(self):
+        for stage in self.stages.enabled:
+            chosen = getattr(self.stages, stage)
+            if getattr(chosen, "mode", None) == "llm" and hasattr(chosen, "model") and not self.model(chosen.model):
+                raise Invalid(f"stages.{stage}.model", "no such entry in models")
+
+    def model(self, label):
+        """Return the model with this name, or None."""
+        return next((m for m in self.models if m.name == label), None)
