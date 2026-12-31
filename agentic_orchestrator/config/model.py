@@ -82,10 +82,13 @@ class Model:
     input_price: float = option(number(0, 10**6), 0)
     output_price: float = option(number(0, 10**6), 0)
     output: str = option(one_of("json_schema", "json_object", "text"), "json_schema")
-    effort: bool = option(flag, False)
+    effort: str | None = option(optional(one_of("low", "medium", "high")), None)
     concurrency: int = option(count(1, 8), 1)
     retries: int = option(count(0, 3), 1)
     goal_text: bool = option(flag, True)    # whether the words of a goal may be sent to it
+    timeout: float = option(number(0.1, 60), 30)
+    input_tokens: int = option(count(1, 10**6), 32_000)    # the most for one answer
+    output_tokens: int = option(count(1, 10**6), 2_000)
 
     def __post_init__(self):
         _sources("", self.api_key_file, self.api_key_env, needed=False)
@@ -113,13 +116,24 @@ class Review:
 
 
 @dataclass(frozen=True, slots=True)
+class StageBudget:
+    """The most that one stage may use. null means only the total counts."""
+
+    name: str = option(name, key=True)
+    input_tokens: int | None = option(optional(count(0, 10**9)), None)
+    output_tokens: int | None = option(optional(count(0, 10**9)), None)
+    cost_micros: int | None = option(optional(count(0, 10**9)), None)
+
+
+@dataclass(frozen=True, slots=True)
 class Budgets:
     """The most that all model calls of one session may use together."""
 
     input_tokens: int = option(count(0, 10**9), 1_000_000)
     output_tokens: int = option(count(0, 10**9), 100_000)
-    cost_micros: int = option(count(0, 10**12), 0)    # 0 allows only models without a price
+    cost_micros: int = option(count(0, 10**9), 0)    # 0 allows only models without a price
     reviews: int = option(count(1, 1024), 256)
+    stages: tuple[StageBudget, ...] = option(table(StageBudget), ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,10 +180,6 @@ class Reasoner:
     mode: str = option(one_of(*MODES), "llm")
     model: str = option(name, "default")
     fallback: str = option(one_of("none", "deterministic"), "none")
-    timeout: float = option(number(0.1, 60), 30)
-    input_tokens: int = option(count(1, 10**6), 32_000)    # the most for one answer
-    output_tokens: int = option(count(1, 10**6), 2_000)
-    cost_micros: int = option(count(0, 10**9), 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +320,9 @@ class Settings:
     stages: Stages = option(part(Stages), Stages())
 
     def __post_init__(self):
+        for share in self.budgets.stages:
+            if not hasattr(getattr(self.stages, share.name, None), "model"):
+                raise Invalid(f"budgets.stages.{share.name}", "this is no stage with a model")
         for stage in self.stages.enabled:
             chosen = getattr(self.stages, stage)
             if getattr(chosen, "mode", None) == "llm" and hasattr(chosen, "model") and not self.model(chosen.model):

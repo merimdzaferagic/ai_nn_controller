@@ -39,10 +39,13 @@ goals:                  # used when an operator does not say it
 #   input_price: 0      # per million tokens
 #   output_price: 0
 #   output: json_schema # or json_object, text
-#   effort: false       # true if the endpoint accepts a reasoning effort
+#   effort: null        # low, medium or high, if the endpoint accepts it
 #   concurrency: 1
 #   retries: 1
 #   goal_text: true     # false keeps the words of a goal from this model
+#   timeout: 30         # seconds for one answer. Keep review.timeout longer
+#   input_tokens: 32000 # the most for one answer
+#   output_tokens: 2000
 models: {}
 
 context:                # discovery of nodes, apps, tools and metrics
@@ -63,6 +66,7 @@ budgets:                # all model calls of one session together
   output_tokens: 100000
   cost_micros: 0        # millionths of your currency. 0 allows only models without a price
   reviews: 256
+  stages: {}            # less for one stage, for example intent: {input_tokens: 50000}
 
 persistence:            # directories that survive a restart. null keeps the state in memory
   goals: null
@@ -91,10 +95,6 @@ stages:
     mode: llm
     model: default
     fallback: none      # deterministic answers with fixed rules if the model fails
-    timeout: 30
-    input_tokens: 32000 # the most for one answer
-    output_tokens: 2000
-    cost_micros: 0
   planning:             # suggests a reviewed operation and never carries it out
     enabled: false
     mode: llm

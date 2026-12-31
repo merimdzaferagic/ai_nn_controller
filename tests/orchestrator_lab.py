@@ -21,13 +21,15 @@ class Lab:
         self.gets, self.calls, self.down = [], [], False
 
     def tools(self, app):
-        nodes = list(self.apps[app])
+        """Describe the same tools as the controller generates for such an app."""
+        node = {"type": "integer", "enum": list(self.apps[app]), "description": "Node"}
+        state = {"type": "object", "properties": {"state": {"type": "string", "enum": ["running", "stopped"]}}, "required": ["state"]}
         return {
-            f"{app}_get_measurements": ("measurement", schema(node_id={"type": "integer", "enum": nodes})),
-            f"{app}_get_state": ("state", EMPTY),
-            f"{app}_set_gain": ("control", schema(node_id={"type": "integer", "enum": nodes},
-                                                  gain={"type": "number", "minimum": 0, "maximum": 100})),
-            f"{app}_get_command_result": ("command_result", schema(command_id={"type": "string"}))}
+            f"{app}_get_measurements": ("measurement", {"type": "object", "properties": {"node_id": node}, "required": []}),
+            f"{app}_get_state": ("state", EMPTY), f"{app}_set_state": ("state", state),
+            f"{app}_get_command_result": ("command_result", schema(receipt_id={"type": "string"})),
+            f"{app}_set_gain": ("control", schema(node_id=node, gain={"type": "number", "minimum": 0, "maximum": 100})),
+            f"{app}_tune_once": ("agent_controlled", schema(node_id=node, gain={"type": "number", "minimum": 0, "maximum": 100}))}
 
     def page(self, path):
         """Return the document of a path, or None."""
@@ -44,7 +46,7 @@ class Lab:
         if parts[0] == "apps" and parts[-1] == "info" and parts[1] in self.apps:
             nodes = self.apps[parts[1]]
             return {"app_name": parts[1], "aic_app_id": 1, "cell_ids": list(nodes), "control_loop_update_time": 1,
-                    "read_measurements": {str(n): ["gain"] for n in nodes}, "control_functions": {},
+                    "read_measurements": {str(n): ["gain"] for n in nodes}, "control_functions": {str(n): ["SET_GAIN"] for n in nodes},
                     "command_acknowledgments": False}
         if parts[:2] == ["mcp", "tools"] and parts[-1] in self.apps:
             own = [{"name": n, "description": "DUMMY", "inputSchema": s} for n, (_, s) in self.tools(parts[-1]).items()]
@@ -115,3 +117,54 @@ async def until(condition, seconds=8):
 
 def loaded(package="agentic_orchestrator."):
     return {name for name in sys.modules if name.startswith(package)}
+
+
+FIELDS = {"decision": "review", "cites": [], "rationale": "DUMMY rule.", "uncertainty": 0.4, "observations": [],
+          "skills": [], "draft": None, "plan": []}
+
+
+def advice(message, **changes):
+    """Answer a review: cite the evidence of the view."""
+    items = json.loads(message["messages"][-1]["content"])["network"]["items"]
+    return FIELDS | {"cites": [i["id"] for i in items if i["kind"] == "evidence"]} | changes
+
+
+class FakeModel(Lab):
+    """A DUMMY model behind the Chat Completions interface. answer maps a message to a dict, text or status code."""
+
+    def __init__(self, answer=advice, usage=(100, 20)):
+        super().__init__({})
+        self.answer, self.usage, self.seen, self.heads, self.active, self.most = answer, usage, [], [], 0, 0
+
+    @property
+    def endpoint(self):
+        return self.origin + "/v1/chat/completions"
+
+    async def _serve(self, reader, writer):
+        try:
+            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            size = next(int(line.split(":")[1]) for line in head.split("\r\n") if line.lower().startswith("content-length:"))
+            message = json.loads(await reader.readexactly(size))
+            self.seen.append(message)
+            self.heads.append(head)
+            self.active += 1
+            self.most = max(self.most, self.active)
+            try:
+                found = self.answer(message)
+                if asyncio.iscoroutine(found):
+                    found = await found
+            finally:
+                self.active -= 1
+            if type(found) is int:
+                return await self._reply(writer, {"error": "x"}, found)
+            if type(found) is dict and "message" in found:
+                choice = found
+            else:
+                choice = {"message": {"role": "assistant", "content": found if type(found) is str else json.dumps(found)},
+                          "finish_reason": "stop"}
+            await self._reply(writer, {"choices": [{"index": 0, **choice}], "usage": {
+                "prompt_tokens": self.usage[0], "completion_tokens": self.usage[1]}})
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()

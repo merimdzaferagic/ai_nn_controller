@@ -195,7 +195,7 @@ class Reasoner:
     speaks = REQUEST
 
     def __init__(self, book, providers, *, clock=time.time, timeout=0.4, allowance=Allowance(),
-                 budget=Budget(), memory=None):
+                 budget=Budget(), memory=None, meter=None):
         self._providers = dict(providers)
         _require(1 <= len(self._providers) <= 2, "expected a provider and at most one fallback")
         for name, provider in self._providers.items():
@@ -206,7 +206,8 @@ class Reasoner:
         _require(type(allowance) is Allowance, "expected allowance")
         self._book, self._clock, self._memory = book, clock, memory
         self._timeout, self._allowance = timeout, allowance
-        self._meter = Meter(budget)
+        # Trusted code can pass a meter that several sessions share.
+        self._meter = Meter(budget) if meter is None else meter
         self._late = {}  # calls that have not stopped yet, by provider
         self._last_time = 0
 

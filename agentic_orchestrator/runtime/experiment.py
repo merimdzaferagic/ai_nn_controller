@@ -4,7 +4,9 @@ It chooses the parts, checks that they fit together and hands each one what it n
 themselves are the ones that the earlier settings use too. Nothing here can send a command.
 """
 
+from dataclasses import asdict
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import json
 import re
@@ -16,12 +18,13 @@ from .assembly import Assembly, Part
 
 DOMAIN = "experiment"    # what every node in scope belongs to, so a model may be told about it
 MAX_VIEW = 16384
+WAIT = 2    # seconds for a newer network context before a question
 _TOKEN = re.compile(r"[!-~]{32,256}")
 # A stage works only with these other ones.
 _NEEDS = {name: ("reasoner",) for name in (
     "tools", "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
 _NEEDS |= {"learning": ("evaluation",)}
-_READY = {"reasoner": ("deterministic",), "assurance": ("deterministic",)}
+_READY = {"reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
 class Experiment:
@@ -62,6 +65,14 @@ class Experiment:
             raise Invalid("operators", "need at least one enabled controller")
         if self._stages.reasoner.enabled and settings.review.freshness <= settings.context.every:
             raise Invalid("review.freshness", "must be longer than context.every")
+        if self._uses_model("reasoner"):
+            least = settings.model(self._stages.reasoner.model).timeout + WAIT
+            if settings.review.timeout <= least:
+                raise Invalid("review.timeout", f"must be longer than {least:g}, the time for one answer of the model")
+
+    def _uses_model(self, stage):
+        chosen = getattr(self._stages, stage)
+        return chosen.enabled and getattr(chosen, "mode", None) == "llm" and hasattr(chosen, "model")
 
     # The parts
 
@@ -74,8 +85,11 @@ class Experiment:
             parts.append(Part("evidence", self._evidence, ("context",)))
         if settings.operators:
             parts.append(Part("operators", self._intake, ("goals",), listen=lambda intake: intake.listen()))
+        models = ("models",) if any(self._uses_model(name) for name in stages.enabled) else ()
+        if models:
+            parts.append(Part("models", self._models))
         if stages.reasoner.enabled:
-            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "evidence"),
+            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "evidence", *models),
                               run=lambda reasoner: reasoner.run()))
         if stages.assurance.enabled:
             parts.append(Part("assurance", self._assurance))
@@ -170,21 +184,44 @@ class Experiment:
         return Policies(AtLeast(count=1, required=(LISTED,)),
                         Period(every=self._settings.review.interval, tolerant=True), HighestPriority(), GoalBudget())
 
-    def _reasoner(self, goals, context, evidence):
+    def _models(self):
+        from ..reasoning.providers.router import ModelRouter
+        router = ModelRouter(self._settings, env=self._env)
+        for name in self._stages.enabled:    # a wrong key or address must show before anything starts
+            if self._uses_model(name):
+                router.stage(name, getattr(self._stages, name).model)
+        return router
+
+    def _reasoning(self, models):
+        """Return the reasoning options and a function that adds the model to the known providers."""
+        chosen = self._stages.reasoner
+        if chosen.mode != "llm":
+            return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
+        found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
+
+        def add(registry):
+            registry.register(name, lambda: found.client)
+            registry.session = partial(registry.session, meter=found.meter)
+
+        options = {"provider": {"name": name}, "timeout": found.model.timeout, "allowance": asdict(found.allowance)}
+        return options | ({"fallback": {"name": "deterministic"}} if chosen.fallback != "none" else {}), add
+
+    def _reasoner(self, goals, context, evidence, models=None):
         from ..context.bindings import ObservationBinder
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
-        review, chosen = self._settings.review, self._stages.reasoner
+        review = self._settings.review
+        reasoning, providers = self._reasoning(models)
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True}
         parts = {
             "views": ContextBuilder(ViewPolicy(**size), ViewPolicy(domains=(DOMAIN,), **size)), "correlator": None,
             "policies": (), "selector": None, "skills": {}, "partial": True, "request": (), "actions": (),
             "changed": self._policies().trigger.watch().changed,
-            "reasoning": {"provider": {"name": "deterministic"}, "timeout": min(chosen.timeout, review.timeout)}}
+            "reasoning": reasoning}
         return ContextReviews(
             parts, goals, context, ObservationBinder(context, (), None, clock=self._clock), evidence, every=1,
-            limits=Limits(seconds=0.95 * review.timeout), options={"wait": min(2, review.timeout / 4), "providers": None},
+            limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers},
             clock=self._clock)
 
     def _assurance(self):
