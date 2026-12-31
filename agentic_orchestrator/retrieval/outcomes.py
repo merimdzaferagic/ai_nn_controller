@@ -183,6 +183,7 @@ class OutcomeBook:
     def report(self, trial, by, at, receipt, environment):
         """Start the observation. by says who did it. Return the trial, or raise ValueError with a reason. The same report again changes nothing."""
         with self._transaction() as now:
+            _require(by == "orchestrator" or by.startswith("operator:"), "invalid reporter")    # its own word is no reading
             known = self._trials.get(trial.id)
             applied = {"at": now if at is None else at, "by": by, "receipt": receipt}
             if known:

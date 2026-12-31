@@ -25,9 +25,9 @@ COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py
 # Keep the original in-image import path and initialize empty named volumes.
 RUN chmod 0555 /agentic_orchestrator /agentic_orchestrator/*/ /agentic_orchestrator/*/*/ \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
-    && mkdir /state /journal /context /memory /outcomes /context-feedback /run/actions \
-    && chown 10001:10001 /state /journal /context /memory /outcomes /context-feedback /run/actions \
-    && chmod 0700 /state /journal /context /memory /outcomes /context-feedback /run/actions
+    && mkdir /state /journal /context /memory /outcomes /execution /context-feedback /run/actions \
+    && chown 10001:10001 /state /journal /context /memory /outcomes /execution /context-feedback /run/actions \
+    && chmod 0700 /state /journal /context /memory /outcomes /execution /context-feedback /run/actions
 # Trusted code of the example that the service image does not contain.
 COPY --chmod=0444 catalogue/__init__.py catalogue/consultant.py catalogue/skill_catalogue.py /agentic_orchestrator/catalogue/
 COPY --chmod=0444 shadow_example/feedback.py /agentic_orchestrator/shadow_example/
