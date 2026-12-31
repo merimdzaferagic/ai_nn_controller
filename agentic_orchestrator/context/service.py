@@ -83,6 +83,10 @@ class NetworkContextService:
     def environment(self):
         return self._environment
 
+    def now(self):
+        """Return the time on the clock that every validity in the context refers to."""
+        return self._clock()
+
     @property
     def state(self):
         """Say whether the context is usable now. An expired one is not."""

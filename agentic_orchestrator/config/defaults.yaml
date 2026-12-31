@@ -99,6 +99,7 @@ stages:
     mode: llm
     kinds: [read, inspection]
     apps: []            # empty: every app in scope
+    exclude: []         # names of single tools
     rounds: 4
     calls: 8
     seconds: 5          # for one call

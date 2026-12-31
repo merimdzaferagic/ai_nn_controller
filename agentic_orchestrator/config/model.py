@@ -220,6 +220,7 @@ class Tools:
     mode: str = option(one_of(*MODES), "llm")
     kinds: tuple[str, ...] = option(items(one_of(*_TOOLS), unique=""), _TOOLS)
     apps: tuple[str, ...] = option(items(name, unique=""), ())    # empty means every app in scope
+    exclude: tuple[str, ...] = option(items(text(256), unique=""), ())    # names of single tools
     rounds: int = option(count(1, 16), 4)
     calls: int = option(count(1, 64), 8)
     seconds: float = option(number(0.1, 30), 5)    # for one call
