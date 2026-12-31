@@ -1,0 +1,36 @@
+# One experiment from one file. AGENTIC_EXPERIMENT is a directory with your experiment.yaml.
+#
+#   export AGENTIC_EXPERIMENT=$PWD/my-experiment AGENTIC_CONTROLLER_NETWORK=aic_default
+#   docker compose -f agentic_orchestrator/compose.experiment.yaml up --build --detach
+#
+# Check first with "run --rm --build agentic_orchestrator --check". Stop with "down", which keeps the volumes.
+name: aic-experiment
+services:
+  agentic_orchestrator:
+    extends:
+      file: compose.yaml
+      service: agentic_orchestrator
+    environment:
+      AGENTIC_CONFIG: /config/experiment.yaml
+      # The file has the switch. Set this to false in your shell to turn it off all the same.
+      AGENTIC_ORCHESTRATOR_ENABLED:
+    # Optional. The keys that experiment.yaml names with api_key_env and token_env.
+    env_file:
+      - path: ${AGENTIC_EXPERIMENT:?set it to the directory of your experiment.yaml}/keys.env
+        required: false
+    network_mode: !reset null
+    networks: [controllers]
+    mem_limit: 256m
+    pids_limit: 64
+    volumes:
+      - ${AGENTIC_EXPERIMENT:?set it to the directory of your experiment.yaml}:/config:ro
+      # Used only if the file names these directories under persistence.
+      - goals:/state
+      - journal:/journal
+networks:
+  controllers:
+    name: ${AGENTIC_CONTROLLER_NETWORK:?set it to the network of the controllers}
+    external: true
+volumes:
+  goals:
+  journal:

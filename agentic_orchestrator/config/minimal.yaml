@@ -2,6 +2,7 @@
 # Copy this file, then change the addresses, the nodes and the model. It never sends a command.
 version: 1
 enabled: true
+inspection: true
 profile: minimal
 controllers:
   - name: lab
@@ -9,7 +10,7 @@ controllers:
     nodes: [3, 8]
 operators:
   - name: alice
-    token_file: /config/alice.token
+    token_env: ALICE_TOKEN
 models:
   default:
     endpoint: "http://model:8080/v1/chat/completions"

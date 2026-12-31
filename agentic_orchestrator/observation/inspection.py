@@ -80,11 +80,12 @@ async def _consume(intake):
 class InspectionServer:
     """One local listener. Each connection gets a snapshot and no input is read."""
 
-    def __init__(self, book, synthetic, reviews=None, context=None):
+    def __init__(self, book, synthetic, reviews=None, context=None, about=None):
         self._book = book
         self._synthetic = synthetic
         self._reviews = reviews
         self._context = context
+        self._about = about
         self._intake = Intake()
         self._stopped = asyncio.Event()
 
@@ -95,6 +96,8 @@ class InspectionServer:
                 doc["reviews"] = self._reviews()
             if self._context:
                 doc["context"] = self._context()
+            if self._about:
+                doc["service"] = self._about()
             writer.write(json.dumps(doc).encode() + b"\n")
             await asyncio.wait_for(writer.drain(), 1)
         except (OSError, TimeoutError):
@@ -119,5 +122,5 @@ class InspectionServer:
                     worker.cancel()
 
 
-async def serve(book, synthetic, reviews=None, context=None):
-    await InspectionServer(book, synthetic, reviews, context).run()
+async def serve(book, synthetic, reviews=None, context=None, about=None):
+    await InspectionServer(book, synthetic, reviews, context, about).run()

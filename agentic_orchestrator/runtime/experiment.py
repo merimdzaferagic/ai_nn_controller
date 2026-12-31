@@ -46,6 +46,41 @@ class Experiment:
     def build(self):
         return self._assembly.build()
 
+    def verify(self):
+        """Read every secret and check every address that the parts will need, and start nothing."""
+        self._operators()
+        if "models" in self.names:
+            self._models()
+        if self._stages.assurance.enabled:
+            self._assurance()
+
+    def plan(self):
+        """Describe what would be built, without secrets."""
+        models = {getattr(self._stages, name).model for name in self._stages.enabled if self._uses_model(name)}
+        return {
+            "profile": self._settings.profile, "parts": [[name, list(needs)] for name, needs in self._assembly.needs.items()],
+            "stages": self._chosen(),
+            "models": {name: {"model": self._settings.model(name).model, "endpoint": self._settings.model(name).endpoint}
+                       for name in sorted(models)},
+            "controllers": {c.name: {"origin": c.origin, "nodes": list(c.nodes)} for c in self._controllers}}
+
+    def about(self, parts):
+        """Describe the running service. It is ready once it knows what the controllers offer."""
+        state = parts["context"].status()["state"] if "context" in parts else "ready"
+        doc = {"ready": state in ("ready", "partial"), "profile": self._settings.profile, "parts": list(parts.names),
+               "stages": self._chosen()}
+        return doc | ({"models": parts["models"].status()} if "models" in parts else {})
+
+    def _chosen(self):
+        """Return how each enabled stage works, and with which model."""
+        found = {}
+        for name in self._stages.enabled:
+            stage = getattr(self._stages, name)
+            found[name] = {"mode": stage.mode} if hasattr(stage, "mode") else {}
+            if self._uses_model(name):
+                found[name]["model"] = stage.model
+        return found
+
     # What fits together
 
     def _check(self):

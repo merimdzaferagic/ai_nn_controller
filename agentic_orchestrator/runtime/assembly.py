@@ -52,6 +52,11 @@ class Assembly:
     def names(self):
         return self._names
 
+    @property
+    def needs(self):
+        """Return {part: the parts that it receives}, in the order of building."""
+        return {name: self._parts[name].needs for name in self._names}
+
     def __getitem__(self, name):
         return self._built[name]
 

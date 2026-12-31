@@ -96,17 +96,12 @@ class Service:
     def _experiment(self):
         """Run what one configuration file describes."""
         import asyncio
-        from ..config.legacy import SWITCH, chosen
-        from ..config.resolve import load
-
-        def refuse(why):
-            print(f"Invalid configuration: {why}", file=sys.stderr)
-            return 2
+        from ..config.fields import Invalid
+        from ..config.legacy import SWITCH
+        from .command import prepared, refuse
 
         try:
-            settings = load(chosen(self._env))
-        except OSError:
-            return refuse("the file cannot be read")
+            settings, build = prepared(self._env)
         except ValueError as exc:    # these texts name settings, never values
             return refuse(exc)
         if not settings.enabled:
@@ -115,10 +110,10 @@ class Service:
                 return 2
             print("Agentic Orchestrator disabled")
             return 0
-        from ..config.fields import Invalid
-        from .experiment import Experiment
         try:
-            parts = Experiment(settings, env=self._env, log=self._log).build()
+            experiment = build(settings, env=self._env, log=self._log)
+            experiment.verify()
+            parts = experiment.build()
         except Invalid as exc:
             return refuse(exc)
         except (OSError, ValueError):
@@ -130,7 +125,8 @@ class Service:
                 return await self._stopped()
             from ..observation.inspection import serve
             await serve(parts["goals"], False, *(parts[name].status if name in parts else None
-                                                 for name in ("loop", "context")))
+                                                 for name in ("loop", "context")),
+                        about=partial(experiment.about, parts))
 
         asyncio.run(parts.run(wait))
         return 0
