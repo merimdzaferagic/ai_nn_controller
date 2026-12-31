@@ -29,6 +29,7 @@ services:
       - journal:/journal
       - context:/context
       - memory:/memory
+      - outcomes:/outcomes
 networks:
   controllers:
     name: ${AGENTIC_CONTROLLER_NETWORK:?set it to the network of the controllers}
@@ -38,3 +39,4 @@ volumes:
   journal:
   context:
   memory:
+  outcomes:

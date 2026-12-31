@@ -1,6 +1,8 @@
 """What happens to a finished judgement: the configured stages, one after another, and then the end or the next look.
 
-    [correlation, skills] -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution -> next review
+    [correlation, skills] -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution
+                 ^                                                                                         |
+                 +---- [evaluation]: later readings, if somebody did it themselves <-----------------------+
 
 The coordinator gathers the evidence and asks for the judgement. This part runs the stages in
 brackets that the configuration names, and no other. A stage that fails leaves its reason and
@@ -59,6 +61,7 @@ class Turn:
     said: dict = field(default_factory=dict)    # what each stage has answered so far
     simulated: tuple = ()    # Predictions about earlier suggestions for this goal
     known: dict = field(default_factory=dict)    # {part before the judgement: what it found}
+    trials: tuple = ()    # what somebody carried out for this goal, newest first
     withheld: tuple | None = None    # (stage, id of the suggestion that it did not let through)
 
     @property
@@ -86,7 +89,17 @@ class Turn:
                 found["earlier"] = list(self.earlier)
         if self.simulated:
             found["simulations"] = [s.tell(now) for s in self.simulated if s.verdict]
+        if any(t.outcome for t in self.trials):
+            found["outcomes"] = [t.tell(now) for t in self.trials if t.outcome][:8]
         return found
+
+    @property
+    def observing(self):
+        return any(t.state == "observing" for t in self.trials)
+
+    def failed(self, what):
+        """Say whether the last time that exactly this was done for this goal was a failure."""
+        return next((t.outcome == "failure" for t in self.trials if t.outcome and t.what == what), False)
 
     def contradicted(self, what):
         """Say whether a simulation that still counts spoke against exactly this."""
@@ -118,10 +131,11 @@ class Result:
 class Cycle:
     """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
 
-    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), before=(), desk=None):
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), before=(), trials=lambda goal: (), desk=None):
         self._book, self.stages, self._ending = book, tuple(stages), ending
         self._mode, self._answer, self._recall = mode, answer, recall
         self._simulated, self._before, self._desk = simulated, before, desk
+        self._trials = trials
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
@@ -135,6 +149,7 @@ class Cycle:
         done = [*self._prepared(turn), ("reasoning", self._mode, Outcome(decision))]
         if view and self.stages:
             turn.earlier, turn.simulated = self._recall(view.goal), self._simulated(review.goal)
+            turn.trials = self._trials(review.goal)
         for stage in self.stages if view else ():
             outcome = await self._one(stage, turn)
             if self._stands(review) is None:    # what was found is about something that is over

@@ -138,7 +138,7 @@ def test_the_overlay_starts_from_the_closed_base_and_opens_only_one_network():
     assert not {"ports", "privileged", "user", "cap_add", "command"} & service.keys()
     text = (SERVICE / "compose.experiment.yaml").read_text()
     assert "docker.sock" not in text and "KEY=" not in text and "TOKEN=" not in text
-    assert [v.split(":")[-1] if v.endswith("ro") else v for v in service["volumes"]] == ["ro", "goals:/state", "journal:/journal", "context:/context", "memory:/memory"]
+    assert [v.split(":")[-1] if v.endswith("ro") else v for v in service["volumes"]] == ["ro", "goals:/state", "journal:/journal", "context:/context", "memory:/memory", "outcomes:/outcomes"]
     base = yaml.safe_load((SERVICE / "compose.yaml").read_text())["services"]["agentic_orchestrator"]
     assert base["network_mode"] == "none" and base["environment"] == {"AGENTIC_ORCHESTRATOR_ENABLED": "${AGENTIC_ORCHESTRATOR_ENABLED-false}"}
 

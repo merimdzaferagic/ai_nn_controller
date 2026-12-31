@@ -238,6 +238,7 @@ class Persistence:
     context: str | None = option(optional(path), None)
     journal: str | None = option(optional(path), None)
     memory: str | None = option(optional(path), None)
+    outcomes: str | None = option(optional(path), None)
 
 
 # Stages
@@ -496,20 +497,20 @@ class Correlation:
 
 @dataclass(frozen=True, slots=True)
 class Evaluation:
-    """Compares a later reading with what a decision expected."""
+    """Judges by later readings what came of an operation that somebody reports as done."""
 
     enabled: bool = option(flag, False)
     mode: str = option(one_of(*MODES), "deterministic")
     model: str = option(name, "default")
-    window: float = option(number(1, 86400), 60)
+    window: float = option(number(1, 82800), 60)    # seconds of observation after an operation
 
 
 @dataclass(frozen=True, slots=True)
 class Learning:
-    """Gives earlier evaluations to the next review. It changes no model, rule or simulation."""
+    """Writes lessons from outcomes to the memory. It changes no model, rule, simulation or setting."""
 
     enabled: bool = option(flag, False)
-    strategy: str = option(one_of("lessons"), "lessons")
+    strategy: str = option(name, "lessons")
 
 
 @dataclass(frozen=True, slots=True)

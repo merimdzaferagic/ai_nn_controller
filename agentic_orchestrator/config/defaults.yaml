@@ -97,6 +97,7 @@ persistence:            # directories that survive a restart. null keeps the sta
   context: null
   journal: null
   memory: null
+  outcomes: null
 
 # Optional stages. mode is llm (ask a model), deterministic (fixed rules) or manual (an operator).
 stages:
@@ -192,12 +193,12 @@ stages:
     #   terms:          # the first one is the node of the goal
     #     - {name: here, metric: gain, unit: dB}
     #     - {name: there, metric: gain, unit: dB, relation: neighbour}
-  evaluation:           # compares a later reading with what was expected
+  evaluation:           # judges by later readings what came of a suggestion that you carried out
     enabled: false
     mode: deterministic
     model: default
-    window: 60
-  learning:             # gives earlier evaluations to the next review
+    window: 60          # seconds of observation after it was done
+  learning:             # writes lessons from outcomes to the memory
     enabled: false
     strategy: lessons
 

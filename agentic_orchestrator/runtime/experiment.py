@@ -115,6 +115,10 @@ class Experiment:
         if settings.operators:
             asks = ("models",) if self._uses_model("intent") else ()
             parts.append(Part("operators", self._intake, ("goals", "context", *asks, *manual, *memory), listen=lambda intake: intake.listen()))
+        if stages.evaluation.enabled:
+            before += ("evaluation",)
+            needs = ("goals", "context", "evidence", *(models if self._uses_model("evaluation") else ()), *(memory if stages.learning.enabled else ()))
+            parts.append(Part("evaluation", self._evaluation, needs, run=lambda evaluation: evaluation.run()))
         if stages.reasoner.enabled:
             own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory, *twin, *before)
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
@@ -308,12 +312,12 @@ class Experiment:
                 router.stage(name, getattr(self._stages, name).model)
         return router
 
-    def _reasoning(self, goals, models, tools, memory, predictions, skills):
+    def _reasoning(self, goals, models, tools, memory, predictions, skills, evaluation):
         """Return the reasoning options and a function that adds the model to the known providers."""
         chosen = self._stages.reasoner
         if chosen.mode != "llm":
             return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
-        from ..reasoning.providers.router import GUIDES, MEMORY, SIMULATIONS
+        from ..reasoning.providers.router import GUIDES, MEMORY, OUTCOMES, SIMULATIONS
         found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
         if memory and found.goal_text:
             found.client.remember("memory", MEMORY, lambda request: memory.tell(goals.inspect(request.view.goal).goal))
@@ -321,6 +325,8 @@ class Experiment:
             found.client.remember("simulations", SIMULATIONS, lambda request: predictions.tell(request.view.goal))
         if skills:
             found.client.remember("guides", GUIDES, lambda request: skills.tell(request.view.goal))
+        if evaluation:
+            found.client.remember("outcomes", OUTCOMES, lambda request: evaluation.tell(request.view.goal))
         provider, timeout, allowance = found.client, found.model.timeout, asdict(found.allowance)
         if tools is not None:
             from ..reasoning.providers.tool_provider import ToolProvider
@@ -349,12 +355,12 @@ class Experiment:
             return places.get(now.goal.resource_id) if stands else None
         return subject
 
-    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None, predictions=None, skills=None, correlation=None):
+    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None, predictions=None, skills=None, correlation=None, evaluation=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
-        reasoning, providers = self._reasoning(goals, models, tools, memory, predictions, skills)
+        reasoning, providers = self._reasoning(goals, models, tools, memory, predictions, skills, evaluation)
         kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
@@ -407,7 +413,7 @@ class Experiment:
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, wake):
+    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, wake):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
         review, stages, more, desk = self._settings.review, [], {}, None
@@ -430,6 +436,10 @@ class Experiment:
             stages.append(self._review_stage(goals, evidence, assurance, signed))
         if self._stages.governance.enabled:
             stages.append(self._governance(signed))
+        if evaluation:
+            from .evaluation import EvaluationStage
+            stages.append(EvaluationStage(evaluation, units))
+            more["trials"] = evaluation.about
         return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
                      mode=self._stages.reasoner.mode, answer=reasoner.answer,
                      recall=memory.tell if memory else lambda goal: [], desk=desk, before=before, **more)
@@ -485,6 +495,22 @@ class Experiment:
         return Guidance(goals, shelf, chosen.skills, choice, places=places, most=chosen.most,
                         seconds=max(1, time_to_choose(self._settings)), run=to_thread, clock=self._clock)
 
+    def _evaluation(self, goals, context, evidence, models=None, memory=None):
+        from ..retrieval.outcomes import NAMESPACE, OutcomeBook
+        from .evaluation import ByModel, ByPerson, Evaluation, Measured
+        chosen, directory, store, learning = self._stages.evaluation, self._settings.persistence.outcomes, None, None
+        if directory:
+            from ..goal_lifecycle.storage import FileStore
+            store = FileStore(directory, name="outcomes.json", namespace=NAMESPACE)
+        if memory:
+            from ..retrieval.learning import Learning, Lessons
+            name = self._stages.learning.strategy
+            strategy = Lessons() if name == "lessons" else self._extensions.learning[name](self._stages.learning)
+            learning = Learning(strategy, memory.experience, log=self._log, clock=self._clock)
+        judge = ByModel(models.stage("evaluation", chosen.model)) if chosen.mode == "llm" else {"deterministic": Measured, "manual": ByPerson}[chosen.mode]()
+        return Evaluation(OutcomeBook(self._place, store, window=chosen.window, clock=self._clock), goals, context, evidence, judge,
+                          environment=self._place, setup=self._chosen(), learning=learning, log=self._log, clock=self._clock)
+
     def _correlation(self, goals, context, evidence):
         from ..context.comparisons import Comparisons
         from ..context.correlation import Correlator
@@ -493,7 +519,7 @@ class Experiment:
                            goals, context, evidence, clock=self._clock)
 
     def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, predictions=None, skills=None,
-              correlation=None, journal=None):
+              correlation=None, evaluation=None, journal=None):
         from ..context.inventory import LISTED
         from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
@@ -515,11 +541,18 @@ class Experiment:
             operators.offer("skills", skills.listed)
             if skills.mode == "manual":
                 operators.offer("use", skills.use(wake))
+        if evaluation:
+            evaluation.join(lambda view: loop.wake(view))
+            for action in ("applied", "outcomes", "evaluate", "stop"):
+                operators.offer(action, getattr(evaluation, action))
+            if evaluation.learning:
+                operators.offer("proposals", evaluation.learning.proposals)
+                operators.offer("rule", evaluation.learning.rule)
         before = tuple(one for one in (correlation, skills) if one)
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, observer=reasoner,
-            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, wake), journal=journal,
+            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, wake), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

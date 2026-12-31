@@ -19,7 +19,8 @@ earlier choices. "simulations", if it is there, says what a simplified model pre
 suggestions. It is not measured and can be wrong. Do not repeat a contradicted one without a
 reason. "guides", if it is there, holds reviewed texts on how to look at such a goal and what
 reviewed code computed. They permit nothing. "correlation", if it is there, says which readings of
-related nodes occurred together. That shows no cause. "operations" lists all that may be suggested.
+related nodes occurred together. That shows no cause. "outcomes", if it is there, holds what was
+measured after earlier suggestions were carried out. The cause is not known. "operations" lists all that may be suggested.
 Answer with one JSON object and nothing else:
 - operation: the id of the one operation that would help the goal, or null if none would.
 - inputs: one value for each input of that operation, in the given order and within its limits, or
@@ -64,7 +65,8 @@ class RulePlanning(Strategy):
         for offer in offers:
             entry = offer.entry
             holds = entry.when and all(c.holds(turn.values.get(c.metric)) for c in entry.when)
-            if holds and not turn.contradicted(offer.what(entry.values.value)):
+            what = offer.what(entry.values.value)
+            if holds and not turn.contradicted(what) and not turn.failed(what):
                 return offer, entry.values.value, {}
         return None
 
@@ -119,6 +121,8 @@ class Planning(Stage):
         held = self._desk.held(turn.goal.record_id)
         if held is not None:
             return self._found(turn, held)
+        if turn.observing:    # another change now would make the outcome of the last one worthless
+            return Outcome("skipped", "observation-running")
         offers = self._desk.offers(turn.goal.resource_id)
         if not offers:
             return Outcome("nothing", "not-offered")

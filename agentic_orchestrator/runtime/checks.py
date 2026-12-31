@@ -12,13 +12,13 @@ WAIT = 2    # seconds for a newer network context before a question
 # A stage works only with these other ones.
 _NEEDS = {name: ("reasoner",) for name in (
     "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
-_NEEDS |= {"learning": ("evaluation",)}
+_NEEDS |= {"learning": ("evaluation", "memory")}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
 # The ways that exist for each stage. An empty one has no choice.
 _READY = {
     "intent": MODES, "tools": MODES, "reasoner": ("deterministic", "llm"), "planning": MODES, "twin": MODES, "assurance": MODES,
-    "governance": ("deterministic", "manual"), "skills": MODES, "correlation": (), "memory": ()}
+    "governance": ("deterministic", "manual"), "skills": MODES, "correlation": (), "memory": (), "evaluation": MODES, "learning": ()}
 
 
 def uses_model(stages, name):
@@ -67,6 +67,10 @@ class Checks:
             self._check_skills()
         if self._stages.correlation.enabled:
             self._check_correlation()
+        if self._stages.evaluation.enabled:
+            self._check_evaluation()
+        if self._stages.learning.enabled and self._stages.learning.strategy not in ("lessons", *self._extensions.learning):
+            raise Invalid("stages.learning.strategy", "no such strategy")
         if not {c.name for c in settings.review.changes} <= self._metrics:
             raise Invalid("review.changes", "names a metric that no controller describes")
         for stage in on:
@@ -108,6 +112,8 @@ class Checks:
             raise Invalid("persistence.context", "needs a controller and context.history above 0")
         if kept.journal and not self._stages.reasoner.enabled:
             raise Invalid("persistence.journal", "needs stages.reasoner")
+        if kept.outcomes and not self._stages.evaluation.enabled:
+            raise Invalid("persistence.outcomes", "needs stages.evaluation")
         if memory.enabled and memory.backend not in ("memory", "file", *self._extensions.memory):
             raise Invalid("stages.memory.backend", "no such backend")
         if bool(kept.memory) is not (memory.enabled and memory.backend == "file"):
@@ -174,6 +180,14 @@ class Checks:
             raise Invalid("stages.governance.enabled", "needs stages.planning")
         if chosen.mode == "manual" and chosen.policies:
             raise Invalid("stages.governance.policies", "is only for mode: deterministic")
+
+    def _check_evaluation(self):
+        planning = self._stages.planning
+        if not planning.enabled:
+            raise Invalid("stages.evaluation.enabled", "needs stages.planning")
+        for at, entry in enumerate(planning.operations if self._stages.evaluation.mode != "manual" else ()):
+            if not entry.expect:
+                raise Invalid(f"stages.planning.operations[{at}].expect", "needed for stages.evaluation, unless a person judges")
 
     def _check_skills(self):
         chosen = self._stages.skills

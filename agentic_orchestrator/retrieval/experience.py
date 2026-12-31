@@ -131,6 +131,14 @@ class ExperienceMemory:
             self._entries = [e for e in self._entries if e is not known] + [entry]
             return entry
 
+    def revise(self, name, kind, text, origin, *, goal=None, resource=None):
+        """Remember a new version of something named if its text has changed."""
+        with self._lock:
+            known = next((e for e in self._entries if e.series == (name, origin, resource, goal)), None)
+            if known and known.text == text:
+                return known
+            return self.put(name, known.version + 1 if known else 1, kind, text, origin, goal=goal, resource=resource)
+
     def revoke(self, key):
         """Never tell this entry again. Say whether it was there."""
         with self._transaction():
