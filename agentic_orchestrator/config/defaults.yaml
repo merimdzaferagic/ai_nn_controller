@@ -1,0 +1,223 @@
+# Every setting of the Agentic Orchestrator with its default value.
+# Your own file needs only the version and what you change. The guide explains them.
+# Nothing runs with this file: the service and every optional stage are off.
+version: 1
+enabled: false          # true starts the service
+profile: none           # none, or minimal: intent, tools and reasoner on, observe only
+description: null       # your own note, up to 500 characters
+inspection: false       # true serves the local read-only status page
+
+environment:            # the label of every reading
+  type: synthetic       # physical, simulated, twin or synthetic
+  name: experiment
+
+# What may be read. The nodes you list are the whole scope of the experiment.
+# - name: lab
+#   origin: "http://aic_server:8000"
+#   nodes: [3, 8]
+#   enabled: true
+#   metrics:            # apps, nodes and tools are found. What a value means must be said
+#     - field: gain     # exactly as the controller names it
+#       unit: dB
+#       name: null      # in goals and answers, if the field is no plain name
+#       type: number    # number, integer, boolean or state
+#       minimum: null
+#       maximum: null
+#       states: []      # for the type state
+#       max_age: 30     # seconds
+#       time: unknown   # never evidence. sent: the node measures anew for every message
+#       time_field: null        # for time: node, the fields with its own time and sample
+#       identity_field: null
+#       purpose: null
+#   relations: []       # - {source: 3, kind: neighbour, target: 8, directed: false}
+controllers: []
+
+# Who may enter goals. Give one of token_file, token_env and token_sha256.
+# - name: alice
+#   token_file: /config/alice.token
+operators: []
+
+goals:                  # used when an operator does not say it
+  lifetime: 3600        # seconds
+  priority: 50          # 0 to 100
+  budget: 20            # reviews
+
+# Models by name. A stage uses `default` unless it names another one.
+# default:
+#   provider: chat-completions
+#   endpoint: "http://model:8080/v1/chat/completions"
+#   model: example-model
+#   api_key_file: null  # or api_key_env. Never write the key itself here
+#   api_key_env: null
+#   input_price: 0      # per million tokens
+#   output_price: 0
+#   output: json_schema # or json_object, text
+#   effort: null        # low, medium or high, if the endpoint accepts it
+#   concurrency: 1
+#   retries: 1
+#   tool_calls: true    # false: the endpoint does not know tools
+#   goal_text: true     # false keeps the words of a goal from this model
+#   timeout: 30         # seconds for one answer. Keep review.timeout longer
+#   input_tokens: 32000 # the most for one answer
+#   output_tokens: 2000
+models: {}
+
+context:                # discovery of nodes, apps, tools and metrics
+  every: 20             # seconds between two looks
+  wait: 30              # seconds for one look
+  attempts: 20          # failures in a row before it gives up
+  freshness: 900        # seconds that an unreachable part stays known
+  history: 0            # how many earlier states of the network are kept. 0: none
+  keep: 2592000         # seconds
+
+review:                 # one look at one goal
+  trigger: period       # or change (of a reading), or request (only when an operator asks)
+  interval: 60          # seconds between two reviews of a goal
+  changes: {}           # for trigger: change, for example gain: {low: 1, high: 5}
+  order: highest-priority       # or longest-waiting: which goal comes first
+  reserve:              # the last reviews of a session for goals of at least this priority
+    reviews: 0
+    priority: 50
+  timeout: 45           # seconds for one review
+  retry: 5              # seconds before a failed review is tried again
+  retries: 3
+  freshness: 120        # seconds after which a reading no longer counts
+  achieved: stop        # or watch. Counts only if every limit of the goal is measurable: "gain >= 45"
+  steady: 2             # reviews in a row that must see these limits hold
+  repeats: 5            # of the same suggestion while nothing changes, then the goal rests. 0: no limit
+
+budgets:                # all model calls of one session together
+  input_tokens: 1000000
+  output_tokens: 100000
+  cost_micros: 0        # millionths of your currency. 0 allows only models without a price
+  reviews: 256
+  stages: {}            # less for one stage, for example intent: {input_tokens: 50000}
+
+persistence:            # directories that survive a restart. null keeps the state in memory
+  goals: null
+  context: null
+  journal: null
+  memory: null
+  outcomes: null
+
+# Optional stages. mode is llm (ask a model), deterministic (fixed rules) or manual (an operator).
+stages:
+  intent:               # a plain request becomes a goal
+    enabled: false
+    mode: llm
+    model: default
+    activation: manual  # automatic only for a clear request in scope
+  tools:                # read-only controller tools for the reasoner
+    enabled: false
+    mode: llm
+    kinds: [read, inspection]
+    apps: []            # empty: every app in scope
+    exclude: []         # names of single tools
+    rounds: 4
+    calls: 8
+    seconds: 5          # for one call
+    result_bytes: 8192
+  reasoner:             # judges the evidence of a goal
+    enabled: false
+    mode: llm
+    model: default
+    fallback: none      # deterministic answers with fixed rules if the model fails
+  planning:             # suggests a reviewed operation and never carries it out
+    enabled: false
+    mode: llm
+    model: default
+    operations: []
+    # - app: Demo
+    #   operation: tune_once    # without the name of the app
+    #   purpose: Set the gain once
+    #   controller: null        # any one that has the app
+    #   nodes: []               # empty: all
+    #   limits: {gain: {low: 10, high: 60}}      # or {mode: {choices: [slow, fast]}}
+    #   values: {gain: 50}      # for deterministic, and so is when, with above or below
+    #   when: [{metric: gain, below: 45}]
+    #   expect: [{metric: gain, low: 45, high: 55}]      # what should be measured afterwards
+    #   lifetime: 300           # seconds
+  twin:                 # asks an isolated simulation about a suggestion
+    enabled: false
+    mode: deterministic
+    model: default
+    timeout: 5          # seconds
+    needed: false       # true: only a supported suggestion goes further
+    twins: []
+    # - name: toy
+    #   adapter: socket # a separate container, or mock, which knows only its reference cases
+    #   socket: /run/twin/twin.sock
+    #   operations: [Demo_tune_once]     # empty: all
+    #   from_suggestion: {set: gain}     # input of the twin: input of the operation
+    #   profile: {}     # what it models, how well and until when, with reference cases
+  assurance:            # an independent second opinion. Off never means approved
+    enabled: false
+    mode: deterministic
+    model: default
+    timeout: 2          # seconds
+    refusal: stop       # or mark: the suggestion goes on with the refusal written beside it
+    socket: null        # deterministic: a reviewer in its own process
+    rules: []           # deterministic: or a reviewer in this one
+    # - name: low-gain
+    #   decisions: [review, observe, draft]      # draft: a suggestion
+    #   operations: [Demo_tune_once]     # empty: all
+    #   nodes: [3]      # empty: all
+    #   limits: {gain: {low: 0, high: 60}}       # what must be measured
+  governance:           # policies for requests to a person
+    enabled: false
+    mode: manual        # or deterministic
+    policies: []        # deterministic. The first one that fits decides
+    # - name: tuning
+    #   operations: []  # empty: all
+    #   nodes: []
+    #   needs: [assurance]       # twin or assurance must have spoken for it
+    #   uncertainty: null        # the most that the planner may state
+    #   per_hour: null
+  memory:               # earlier results for the next review
+    enabled: false
+    backend: memory     # or file, which needs persistence.memory
+    entries: 64
+    lifetime: 2592000
+    notes: []
+    # - name: cooling
+    #   text: The fan of node 3 was replaced.
+    #   origin: site-log
+    #   version: 1              # a higher one takes the place of an earlier one
+    #   nodes: [3]
+    #   expires: null           # or 2030-01-01T00:00:00Z
+  skills:               # reviewed guides for the reasoner and the planner
+    enabled: false
+    mode: llm           # chooses. deterministic takes all that fit, manual waits for an operator
+    model: default
+    source: file        # the texts below, or a name that trusted code has added
+    most: 2             # for one review
+    skills: []
+    # - name: low-gain
+    #   version: "1"
+    #   nodes: [3]      # empty: all
+    #   metrics: [gain] # what must have been read
+    #   text: "What to look at when the gain is low."
+    #   digest: null    # SHA-256 of what was reviewed. Needed if the source is no file
+  correlation:          # compares measurements of related nodes
+    enabled: false
+    units: []           # - {name: mW, dimension: power, factor: 0.001}
+    policies: []
+    # - name: both-low
+    #   method: agreement       # or together
+    #   options: {tolerance: 3}
+    #   window: 5       # seconds between the samples
+    #   max_age: 30
+    #   terms:          # the first one is the node of the goal
+    #     - {name: here, metric: gain, unit: dB}
+    #     - {name: there, metric: gain, unit: dB, relation: neighbour}
+  evaluation:           # judges by later readings what came of a suggestion that you carried out
+    enabled: false
+    mode: deterministic
+    model: default
+    window: 60          # seconds of observation after it was done
+  learning:             # writes lessons from outcomes to the memory
+    enabled: false
+    strategy: lessons
+
+# Not available here: commitments and cooperation between planners (coordination/) and the examples in
+# workflows/ are libraries for local use. Carrying out an operation has settings of its own.

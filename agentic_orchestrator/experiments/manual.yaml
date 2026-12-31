@@ -1,0 +1,43 @@
+# No model at all: fixed rules judge and suggest, and a person reviews, approves and says what came of it.
+version: 1
+enabled: true
+inspection: true
+controllers:
+  - name: lab
+    origin: "http://aic_server:8000"
+    nodes: [3, 8]
+    metrics:
+      - {field: gain, unit: dB, time: sent}
+operators:
+  - name: alice
+    token_env: ALICE_TOKEN
+stages:
+  intent:
+    enabled: true
+    mode: deterministic
+  tools:
+    enabled: true
+    mode: manual
+  reasoner:
+    enabled: true
+    mode: deterministic
+  planning:
+    enabled: true
+    mode: deterministic
+    operations:
+      - app: Demo
+        operation: tune_once
+        purpose: Set the gain once
+        limits: {gain: {low: 10, high: 60}}
+        values: {gain: 50}
+        when: [{metric: gain, below: 45}]
+        expect: [{metric: gain, low: 45, high: 55}]
+  assurance:
+    enabled: true
+    mode: manual
+  governance:
+    enabled: true
+    mode: manual
+  evaluation:
+    enabled: true
+    mode: manual

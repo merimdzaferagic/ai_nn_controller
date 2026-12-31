@@ -175,39 +175,47 @@ class Simulation(Consultant):
         if not profile.calibrated_at <= now < profile.expires_at:
             raise Abstain("expired-calibration")
         used = self._inputs(review)
+        evidence = [item.observation_id for item in used.values()]
+        predicted = await self._predict({name: item.value for name, item in used.items()}, evidence)
+        return self._document(evidence, {name: {"value": item.value, "unit": item.unit} for name, item in used.items()},
+                              predicted) | {"valid_until": min(profile.expires_at, *(i.valid_until for i in used.values()))}
+
+    async def _predict(self, run, evidence):
+        """Ask about one run, together with all reference cases, and return what was predicted for it."""
+        profile = self._profile
         question = {
             "schema": REQUEST, "id": uuid4().hex, "twin": profile.twin,
             "version": profile.version, "calibration": profile.calibration,
             "simulation": profile.simulation, "fidelity": profile.fidelity,
-            "evidence": [item.observation_id for item in used.values()],
-            "runs": [*(case.inputs for case in profile.cases),
-                     {name: item.value for name, item in used.items()}]}
+            "evidence": evidence, "runs": [*(case.inputs for case in profile.cases), run]}
         try:
             reply = await self._twin.ask(question)
         except OSError:
             raise Abstain("unavailable") from None
         except (EOFError, ValueError, asyncio.LimitOverrunError):
             raise Abstain("malformed") from None
-        predicted = self._check(question, reply)
+        return self._check(question, reply)
+
+    def _document(self, evidence, inputs, predicted):
+        profile = self._profile
         return {
             "simulated": True, **self.describe(), "simulation": profile.simulation,
             "models": [profile.environment_type, profile.environment_id],
             "calibrated_at": profile.calibrated_at, "limitations": profile.limitations,
-            "evidence": question["evidence"],
-            "inputs": {name: {"value": item.value, "unit": item.unit}
-                       for name, item in used.items()},
+            "evidence": evidence, "inputs": inputs,
             "predicted": {name: dict(found, unit=profile.outputs[name].unit)
                           for name, found in predicted.items()},
-            "reference_cases": len(profile.cases),
-            "valid_until": min(profile.expires_at, *(i.valid_until for i in used.values()))}
+            "reference_cases": len(profile.cases)}
 
-    def _inputs(self, review):
-        """Return exactly one suitable reading for each input."""
+    def _inputs(self, review, without=()):
+        """Return exactly one suitable reading for each input, except for those named in without."""
         profile, used = self._profile, {}
         if (review.environment_type, review.environment_id) != (
                 profile.environment_type, profile.environment_id):
             raise Abstain("out-of-scope")
         for name, quantity in profile.inputs.items():
+            if name in without:
+                continue
             found = [r for r in review.readings if r.metric == name]
             if len(found) != 1:
                 raise Abstain("ambiguous-input" if found else "missing-input")
@@ -217,7 +225,7 @@ class Simulation(Consultant):
             if not quantity.holds(item.value):
                 raise Abstain("out-of-range")
             used[name] = item
-        if len({(item.node, item.resource) for item in used.values()}) != 1:
+        if len({(item.node, item.resource) for item in used.values()}) > 1:
             raise Abstain("ambiguous-input")
         return used
 
@@ -255,6 +263,20 @@ class Simulation(Consultant):
         return predicted
 
 
+def read_profile(document):
+    """Build a profile from a decoded trusted document."""
+    try:
+        shape = dict(document)
+        for group in ("inputs", "outputs"):
+            shape[group] = {name: Quantity(**q) for name, q in shape[group].items()}
+        _require(type(shape["resources"]) is list, "invalid resources")
+        shape["resources"] = tuple(shape["resources"])
+        shape["cases"] = tuple(Case(**case) for case in shape["cases"])
+        return Profile(**shape)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ValueError("invalid twin") from exc
+
+
 TWINS = {"mock": MockTwin, "socket": SocketTwin}
 
 
@@ -266,13 +288,7 @@ def simulations(items, twins=None):
     try:
         for item in items:
             _require(item.keys() <= {"name", "type", "options", "profile"}, "unknown field")
-            shape = dict(item["profile"])
-            for group in ("inputs", "outputs"):
-                shape[group] = {name: Quantity(**q) for name, q in shape[group].items()}
-            _require(type(shape["resources"]) is list, "invalid resources")
-            shape["resources"] = tuple(shape["resources"])
-            shape["cases"] = tuple(Case(**case) for case in shape["cases"])
-            profile = Profile(**shape)
+            profile = read_profile(item["profile"])
             _identifier(item["name"])
             _require(item["name"] not in found, "repeated twin")
             found[item["name"]] = Simulation(

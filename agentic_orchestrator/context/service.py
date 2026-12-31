@@ -16,12 +16,10 @@ from ..observation.evidence import _number
 from ..observation.metrics import _environment, _require, read_file
 from .contracts import RECORDS, snapshot
 from .discovery import Discovery, DiscoverySource
-from .memory import ContextMemory
 from .normalization import CapabilityNormalizer
 from .refresh import advance, basis, objections, pause, reconcile
 from .registry import DiscoveryRegistry, controller_discovery
 from .semantics import MAX_PROFILE, SemanticCatalogue
-from .storage import open_store
 
 VERSION = 1
 CLOSING = 5
@@ -84,6 +82,15 @@ class NetworkContextService:
     @property
     def environment(self):
         return self._environment
+
+    @property
+    def history(self):
+        """The ContextMemory, or None if no history is kept."""
+        return self._memory
+
+    def now(self):
+        """Return the time on the clock that every validity in the context refers to."""
+        return self._clock()
 
     @property
     def state(self):
@@ -332,6 +339,8 @@ def configure(document, *, clock=time.time, log=None, kinds=None):
             path = options.pop("path", None)
             _require(options.keys() <= {"revisions", "keep"}, "invalid store")
             if enabled:    # otherwise no file is touched
+                from .memory import ContextMemory
+                from .storage import open_store
                 store = None if path is None else open_store(path)
                 memory = ContextMemory(tuple(place.values()), store, clock=clock, **options)
                 memory.approve(catalogue.profiles)

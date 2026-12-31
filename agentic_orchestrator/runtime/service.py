@@ -47,6 +47,8 @@ class Service:
 
     def run(self):
         """Return the process exit code."""
+        if "AGENTIC_CONFIG" in self._env:
+            return self._experiment()
         try:
             config = ServiceConfig.from_env(self._env)
         except ValueError:
@@ -89,6 +91,44 @@ class Service:
             self._inspect(book, config.synthetic)
         else:
             self._wait()
+        return 0
+
+    def _experiment(self):
+        """Run what one configuration file describes."""
+        import asyncio
+        from ..config.fields import Invalid
+        from ..config.legacy import SWITCH
+        from .command import prepared, refuse
+
+        try:
+            settings, build = prepared(self._env)
+        except ValueError as exc:    # these texts name settings, never values
+            return refuse(exc)
+        if not settings.enabled:
+            if self._env.get(SWITCH) == "true":
+                print(f"{SWITCH} is true, but the configuration file says enabled: false", file=sys.stderr)
+                return 2
+            print("Agentic Orchestrator disabled")
+            return 0
+        try:
+            experiment = build(settings, env=self._env, log=self._log)
+            experiment.verify()
+            parts = experiment.build()
+        except Invalid as exc:
+            return refuse(exc)
+        except (OSError, ValueError):
+            print("A store is unavailable or does not fit the configuration", file=sys.stderr)
+            return 1
+
+        async def wait():
+            if not settings.inspection:
+                return await self._stopped()
+            from ..observation.inspection import serve
+            await serve(parts["goals"], False, *(parts[name].status if name in parts else None
+                                                 for name in ("loop", "context")),
+                        about=partial(experiment.about, parts))
+
+        asyncio.run(parts.run(wait))
         return 0
 
     @staticmethod

@@ -1,0 +1,109 @@
+# Every stage on. Models choose wherever they can, and two stages use another model than the rest.
+version: 1
+enabled: true
+inspection: true
+controllers:
+  - name: lab
+    origin: "http://aic_server:8000"
+    nodes: [3, 8]
+    metrics:
+      - {field: gain, unit: dB, time: sent}
+    relations:
+      - {source: 3, kind: neighbour, target: 8}
+operators:
+  - name: alice
+    token_env: ALICE_TOKEN
+models:
+  default:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: example-model
+    timeout: 15
+  reviewer:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: another-model
+    timeout: 15
+persistence:            # directories that survive a restart
+  goals: /state
+  context: /context
+  journal: /journal
+  memory: /memory
+  outcomes: /outcomes
+context:
+  history: 8
+stages:
+  intent:
+    enabled: true
+  tools:
+    enabled: true
+  reasoner:
+    enabled: true
+  planning:
+    enabled: true
+    operations:
+      - app: Demo
+        operation: tune_once
+        purpose: Set the gain once
+        limits: {gain: {low: 10, high: 60}}
+        values: {gain: 50}
+        when: [{metric: gain, below: 45}]
+        expect: [{metric: gain, low: 45, high: 55}]
+  twin:                 # mock knows only its reference cases. A real one is a separate container
+    enabled: true
+    mode: llm
+    twins:
+      - name: toy
+        adapter: mock
+        from_suggestion: {set: gain}
+        profile:
+          twin: dummy-twin
+          version: 1.0.0
+          simulation: dummy-simulation
+          environment_type: synthetic
+          environment_id: experiment
+          resources: ["node:lab:3"]
+          fidelity: toy
+          calibration: dummy-calibration-1
+          calibrated_at: 0
+          expires_at: 4102444800
+          limitations: An invented rule.
+          inputs: {set: {unit: dB, low: 0, high: 100, uncertainty: 5}}
+          outputs: {gain: {unit: dB, low: 0, high: 100, uncertainty: 5}}
+          cases:
+            - {inputs: {set: 50}, outputs: {gain: 50}, tolerance: 1}
+            - {inputs: {set: 60}, outputs: {gain: 60}, tolerance: 1}
+  assurance:
+    enabled: true
+    mode: llm
+    model: reviewer
+  governance:
+    enabled: true
+    mode: deterministic
+    policies:
+      - {name: reviewed, needs: [assurance]}
+  memory:
+    enabled: true
+    backend: file
+  skills:
+    enabled: true
+    skills:
+      - name: low-gain
+        version: "1"
+        metrics: [gain]
+        text: "Low gain at one node is less urgent while its neighbour is fine. DUMMY."
+  correlation:
+    enabled: true
+    policies:
+      - name: neighbours
+        method: agreement
+        options: {tolerance: 20}
+        window: 10
+        max_age: 30
+        terms:
+          - {name: here, metric: gain, unit: dB}
+          - {name: there, metric: gain, unit: dB, relation: neighbour}
+  evaluation:
+    enabled: true
+    mode: llm
+    model: reviewer
+  learning:
+    enabled: true

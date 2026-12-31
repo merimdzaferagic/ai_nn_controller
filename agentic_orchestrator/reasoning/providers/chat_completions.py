@@ -165,19 +165,24 @@ class ChatCompletions(Provider):
         except (KeyError, TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _content(found, usage):
+        """Return the text of a finished answer."""
+        choice, = found["choices"]
+        message, ended = choice["message"], choice["finish_reason"]
+        text = message["content"]
+        if message.get("tool_calls") or message.get("function_call"):
+            raise NoReply("tool-call", usage)
+        if message.get("refusal") or ended == "content_filter":
+            raise NoReply("declined", usage)
+        if ended != "stop":
+            raise NoReply("truncated" if ended == "length" else "malformed", usage)
+        return text
+
     def _reply(self, request, refs, found):
         usage = self._usage(found)
         try:
-            choice, = found["choices"]
-            message, ended = choice["message"], choice["finish_reason"]
-            text = message["content"]
-            if message.get("tool_calls") or message.get("function_call"):
-                raise NoReply("tool-call", usage)
-            if message.get("refusal") or ended == "content_filter":
-                raise NoReply("declined", usage)
-            if ended != "stop":
-                raise NoReply("truncated" if ended == "length" else "malformed", usage)
-            answer = load(text, MAX_RESPONSE)
+            answer = load(self._content(found, usage), MAX_RESPONSE)
             _require(answer.keys() == self.answer["properties"].keys(), "unexpected fields")
             reply = self._completed(request, refs, answer)
         except (AttributeError, KeyError, TypeError, ValueError):

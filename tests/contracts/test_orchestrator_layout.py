@@ -61,7 +61,7 @@ CALLER_ONLY = {
 MOVED = {old: (f"{PACKAGE}.{new}", names.split())
          for old, (new, names) in (SHIPPED | CALLER_ONLY).items()}
 PACKAGES = {new.split(".")[0]: old in SHIPPED for old, (new, _) in (SHIPPED | CALLER_ONLY).items()}
-PACKAGES["runtime"] = PACKAGES["context"] = True
+PACKAGES["runtime"] = PACKAGES["context"] = PACKAGES["config"] = True
 IMAGE = {name for name, shipped in PACKAGES.items() if shipped}
 
 
@@ -277,6 +277,7 @@ def test_image_lists_exactly_the_service_files():
     expected |= {f"{old.split('.')[1]}.py": None for old in SHIPPED}
     expected |= {str(path.relative_to(SERVICE)): None for name in IMAGE
                  for path in (SERVICE / name).rglob("*.py")}
+    expected |= {"config/defaults.yaml": None, "config/minimal.yaml": None}
     expected = {k: v or f"/{PACKAGE}/{k}" for k, v in expected.items()}
     listed = list(image_files())
     assert len(listed) == len(dict(listed)) and dict(listed) == expected

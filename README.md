@@ -33,7 +33,14 @@ Compose project as a non-root process with a read-only filesystem and no
 network. By default it has no controller registration, subscriptions, MCP discovery,
 models, tool calls or commands. Storage defaults to memory.
 [Local inspection and synthetic MCP reads](agentic_orchestrator/README.md#local-inspection)
-require separate opt-ins. An explicit
+require separate opt-ins.
+
+**To run an experiment, start with the [guide](agentic_orchestrator/EXPERIMENTS.md).** One YAML file
+and one command are enough to ask in plain words, let a model read the network through the
+controller, and get an answer. Every other stage is optional and off. The rest of this section is
+about the earlier environment settings, which still work.
+
+An explicit
 [Compose override](agentic_orchestrator/README.md#optional-local-storage)
 adds a dedicated volume for advisory goals and startup recovery.
 The image also includes an [in-process advisory goal interface](agentic_orchestrator/README.md).

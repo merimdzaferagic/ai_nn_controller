@@ -72,6 +72,10 @@ an app or send a command. Read
 [Before you connect real equipment](agentic_orchestrator/GUARDED.md#before-you-connect-real-equipment)
 before you name your own app in the guard's configuration.
 
+An experiment can also be described in [one YAML file](agentic_orchestrator/EXPERIMENTS.md), with
+every optional stage off by default. The rules above hold for all of its stages: they read, judge
+and suggest, and none of them carries anything out.
+
 Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
 Their earlier import paths at the repository root still work.
 The [network context](agentic_orchestrator/CONTEXT.md) records what is known about the network. It is
@@ -808,6 +812,13 @@ To roll back, unset the variable or restore the previous app image. Stop the Orc
 its previous image. The goal volume still works. The journal and the guard's ledger have their own
 volumes, and the earlier version does not read them. Keep the ledger if you may use the guard again,
 because it records what was already sent.
+
+### Upgrading to one experiment file
+
+This is optional. The earlier environment settings keep working, and nodes, apps, the register and
+the broker need no change. To move, write the settings into one file as the
+[guide](agentic_orchestrator/EXPERIMENTS.md#upgrade-and-go-back) describes and remove the
+`AGENTIC_...` variables that it replaces. The service refuses a mix of both.
 
 ### Step 1 — Create the directory
 

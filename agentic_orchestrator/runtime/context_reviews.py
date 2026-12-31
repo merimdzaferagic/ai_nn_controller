@@ -13,20 +13,15 @@ import json
 import time
 from typing import Callable
 
-from ..context.action_handoff import ActionHandoff
-from ..context.action_planning import Action, ActionPlanner, read_actions
 from ..context.bindings import ObservationBinder, read_rules
 from ..context.builder import ContextBuilder
 from ..context.consultation import Consultation, ContextConsultation, Limits, Mediator, decision
 from ..context.contracts import Snapshot
 from ..context.correlation import Correlator, evidence
-from ..context.feedback import ContextFeedback
 from ..context.skill_selection import Skill, SkillSelector
-from ..context.storage import open_feedback
 from ..observation.collector import Collector
 from ..observation.evidence import _number
 from ..observation.metrics import MetricObservation, _require
-from ..observation.rest import rest_sources
 from ..reasoning.consult import Consultant
 from ..reasoning.context import TurnContext
 from ..reasoning.context_reasoner import ContextRegistry
@@ -59,7 +54,7 @@ class _ReviewConfig:
     changed: Callable[[_Readings, _Readings], bool]
     request: tuple[str, ...]
     reasoning: dict
-    actions: tuple[Action, ...]
+    actions: tuple    # of Action
     feedback: dict | None = None
 
 
@@ -67,6 +62,8 @@ class _ReviewConfig:
 class _SessionOptions:
     wait: float
     providers: Callable[[ContextRegistry], None] | None
+    records: Callable[[], list] = list    # of the tool calls since the last time
+    prepare: Callable | None = None    # awaited with the review before the question
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +129,8 @@ class ContextReviews:
         self._consultation = ContextConsultation(self._session, mediator, limits=self._limits)
         self._planner = self._handoff = None
         if config.actions:
+            from ..context.action_handoff import ActionHandoff
+            from ..context.action_planning import ActionPlanner
             self._planner = ActionPlanner(turns, config.actions, clock=self._clock)
             self._handoff = ActionHandoff(self._planner, confirm or (lambda key: None))
 
@@ -139,6 +138,8 @@ class ContextReviews:
         """Open feedback if configured. Only history makes it available to later turns."""
         if self._config.feedback is None:
             return None
+        from ..context.feedback import ContextFeedback
+        from ..context.storage import open_feedback
         options = dict(self._config.feedback)
         path, history = options.pop("path", None), options.pop("history", False)
         _require(options.keys() <= {"episodes", "keep"} and type(history) is bool, "invalid feedback")
@@ -189,6 +190,7 @@ class ContextReviews:
 
     async def __call__(self, review):
         self._pending = _PendingReview(review, "unanswered")
+        self._options.records()    # those of a review that was cut off
         if self._found() is None:
             return self._end(review, "no-context")
         own = self._own(review)
@@ -197,6 +199,8 @@ class ContextReviews:
             own = self._own(review)
         if own is None:
             return self._end(review, "no-evidence")
+        if self._options.prepare:
+            await self._options.prepare(own)
         found = await self._consultation(own)
         self._pending = _PendingReview(review, found.reason, found)
         return decision(found)
@@ -216,6 +220,12 @@ class ContextReviews:
 
     # Afterwards
 
+    def answer(self, review):
+        """Return the checked response to a review that observe() has not taken yet, or None."""
+        pending = self._pending
+        found = pending.consultation if pending and pending.review is review else None
+        return found.advice.response if found and found.advice else None
+
     def observe(self, review, run=None, request=None):
         """Return what belongs to a finished review, for display and for the log.
 
@@ -228,6 +238,10 @@ class ContextReviews:
             return ({"reason": "unanswered"},) * 2
         found, reason = pending.consultation, pending.reason
         shown, line = {"reason": reason}, {"reason": reason}
+        used = self._options.records()
+        if used:
+            shown["tools"] = used
+            line["tools"] = [{name: row[name] for name in ("tool", "status", "reason")} for row in used]
         if found is None:
             return shown, line
         shown["rounds"] = [{"provider": r.provider, "decision": r.decision,
@@ -314,6 +328,7 @@ def configure(document, loop, book, context, *, clock=time.time, providers=None,
         every, wait, limits = _read_limits(document, loop)
         config = _read_config(document, loop, skills)
         if make is None:
+            from ..observation.rest import rest_sources
             make = rest_sources({e["options"]["origin"] for e in loop["sources"] if e["type"] == "rest"})
         binder = ObservationBinder(context, rules, make, clock=clock)
         reader = _Current(binder, tuple(r.source_id for r in rules), Collector(*context.environment, (), clock))
@@ -345,6 +360,10 @@ def _read_config(document, loop, skills):
         known = skills or {}
         _require(all(s.skill in known for s in selector.skills), "no code for this skill")
         chosen = {s.skill: (s, known[s.skill]) for s in selector.skills}
+    actions = ()
+    if "actions" in document:
+        from ..context.action_planning import read_actions
+        actions = read_actions(json.dumps(document["actions"]))
     # The same policy decides whether a newer sample ends a turn and starts a review.
     trigger = Registry().build({"version": 1, **loop.get("policies", {})}).trigger
     return _ReviewConfig(
@@ -352,7 +371,7 @@ def _read_config(document, loop, skills):
         correlator=correlator, policies=policies, selector=selector, skills=chosen,
         partial=partial, changed=trigger.watch().changed, request=tuple(request),
         reasoning=document.get("reasoning", RULE),
-        actions=read_actions(json.dumps(document["actions"])) if "actions" in document else (),
+        actions=actions,
         feedback=dict(document["feedback"].items()) if "feedback" in document else None,
     )
 
