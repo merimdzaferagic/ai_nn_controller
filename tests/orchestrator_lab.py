@@ -109,6 +109,56 @@ class Lab:
         await writer.drain()
 
 
+class McpLab(Lab):
+    """Also answers MCP messages, for tools that look. used lists the calls, and result can change an answer."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.used, self.result, self.values = [], lambda name, arguments, found: found, {3: {"gain": 41.0}, 8: {"gain": 7.0}}
+
+    async def post(self, writer, path, body):
+        message = json.loads(body)
+        reply = {"jsonrpc": "2.0", "id": message.get("id")}
+        listed = {name: tool for app in self.apps for name, tool in self.tools(app).items()}
+        if message["method"] == "initialize":
+            reply["result"] = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "aic-controller", "version": "1.0.0"}}
+        elif message["method"] == "initialized":
+            reply = {"jsonrpc": "2.0"}
+        elif message["method"] == "tools/list":
+            reply["result"] = {"tools": [{"name": n, "description": "DUMMY", "inputSchema": s} for n, (_, s) in listed.items()]}
+        else:
+            name, arguments = message["params"]["name"], message["params"]["arguments"]
+            self.used.append((name, arguments))
+            if name.endswith("_get_measurements"):
+                found = {"node_id": arguments["node_id"], "measurements": self.values.get(arguments["node_id"])}
+            else:
+                found = {"app": name.partition("_")[0], "state": "running"}
+            found = self.result(name, arguments, {"success": True, "result": found})
+            if asyncio.iscoroutine(found):
+                found = await found
+            reply["result"] = {"content": [{"type": "text", "text": found if type(found) is str else json.dumps(found, indent=2)}]}
+        await self._reply(writer, reply)
+
+
+def call(tool, arguments, key="c1"):
+    return {"id": key, "type": "function", "function": {"name": tool, "arguments": arguments if type(arguments) is str else json.dumps(arguments)}}
+
+
+def calls(*rows, text=None):
+    """Return what a model answers to use tools."""
+    return {"message": {"role": "assistant", "content": text, "tool_calls": list(rows)}, "finish_reason": "tool_calls"}
+
+
+def offered(message, part):
+    """Return the name of the offered tool that contains these words."""
+    return next(t["function"]["name"] for t in message["tools"] if part in t["function"]["name"])
+
+
+def answers(message):
+    """Return what the tools of this review answered so far."""
+    return [json.loads(m["content"]) for m in message["messages"] if m["role"] == "tool"]
+
+
 def lab_settings(lab, tmp_path, **changes):
     """Return a document for one operator, the fixed rule and this controller."""
     token = tmp_path / "alice.token"
@@ -139,7 +189,7 @@ FIELDS = {"decision": "review", "cites": [], "rationale": "DUMMY rule.", "uncert
 
 def advice(message, **changes):
     """Answer a review: cite the evidence of the view."""
-    items = json.loads(message["messages"][-1]["content"])["network"]["items"]
+    items = json.loads(message["messages"][1]["content"])["network"]["items"]
     return FIELDS | {"cites": [i["id"] for i in items if i["kind"] == "evidence"]} | changes
 
 

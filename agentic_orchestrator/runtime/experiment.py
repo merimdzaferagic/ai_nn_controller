@@ -22,11 +22,12 @@ WAIT = 2    # seconds for a newer network context before a question
 _TOKEN = re.compile(r"[!-~]{32,256}")
 # A stage works only with these other ones.
 _NEEDS = {name: ("reasoner",) for name in (
-    "tools", "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
+    "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
 _NEEDS |= {"learning": ("evaluation",)}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
-_READY = {"intent": ("llm", "deterministic", "manual"), "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
+_READY = {"intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
+          "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
 class Experiment:
@@ -71,6 +72,8 @@ class Experiment:
         state = parts["context"].status()["state"] if "context" in parts else "ready"
         doc = {"ready": state in ("ready", "partial"), "profile": self._settings.profile, "parts": list(parts.names),
                "stages": self._chosen()}
+        if "tools" in parts:
+            doc["tools"] = parts["tools"].catalogue.status()
         return doc | ({"models": parts["models"].status()} if "models" in parts else {})
 
     def _chosen(self):
@@ -89,6 +92,8 @@ class Experiment:
         settings, on = self._settings, self._stages.enabled
         if self._stages.intent.enabled:
             self._check_intent()
+        if self._stages.tools.enabled:
+            self._check_tools()
         for stage in on:
             for need in _NEEDS.get(stage, ()):
                 if need not in on:
@@ -108,6 +113,18 @@ class Experiment:
             least = settings.model(self._stages.reasoner.model).timeout + WAIT
             if settings.review.timeout <= least:
                 raise Invalid("review.timeout", f"must be longer than {least:g}, the time for one answer of the model")
+
+    def _check_tools(self):
+        """An operator can use tools without a reasoner. The other ways are part of its answer."""
+        mode, reasoner = self._stages.tools.mode, self._stages.reasoner
+        if mode == "manual":
+            return
+        if not reasoner.enabled:
+            raise Invalid("stages.tools.enabled", "needs stages.reasoner")
+        if not self._uses_model("reasoner"):
+            raise Invalid("stages.tools.mode", "needs stages.reasoner.mode: llm")
+        if mode == "llm" and not self._settings.model(reasoner.model).tool_calls:
+            raise Invalid("stages.tools.mode", "llm needs a model with tool_calls: true")
 
     def _check_intent(self):
         intent = self._stages.intent
@@ -135,11 +152,16 @@ class Experiment:
         models = ("models",) if any(self._uses_model(name) for name in stages.enabled) else ()
         if models:
             parts.append(Part("models", self._models))
+        tools = ("tools",) if stages.tools.enabled else ()
+        manual = tools if stages.tools.mode == "manual" else ()
+        if tools:
+            parts.append(Part("tools", self._tools, ("context",)))
         if settings.operators:
             needs = ("context", *(("models",) if self._uses_model("intent") else ())) if stages.intent.enabled else ()
-            parts.append(Part("operators", self._intake, ("goals", *needs), listen=lambda intake: intake.listen()))
+            parts.append(Part("operators", self._intake, ("goals", *needs, *manual), listen=lambda intake: intake.listen()))
         if stages.reasoner.enabled:
-            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *models),
+            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools))
+            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
                               run=lambda reasoner: reasoner.run()))
         if stages.assurance.enabled:
             parts.append(Part("assurance", self._assurance))
@@ -189,10 +211,16 @@ class Experiment:
         from ..goal_lifecycle.storage import FileStore, PersistentGoalBook
         return PersistentGoalBook(self._now, assigned, FileStore(directory))
 
-    def _intake(self, goals, context=None, models=None):
+    def _tools(self, context):
+        from ..context.tool_executor import McpToolExecutor
+        from ..context.tools import ToolCatalogue
+        chosen = self._stages.tools
+        return McpToolExecutor(ToolCatalogue(context, self._controllers, chosen), chosen, clock=self._clock)
+
+    def _intake(self, goals, context=None, models=None, tools=None):
         from ..goal_lifecycle.operator_intake import OperatorIntake
         desk = self._desk(context, models) if self._stages.intent.enabled else None
-        return OperatorIntake(goals, self._found, self._now, log=self._log, intent=desk)
+        return OperatorIntake(goals, self._found, self._now, log=self._log, intent=desk, tools=tools)
 
     def _desk(self, context, models):
         from ..goal_lifecycle.intent import Defaults, DeterministicIntent, IntentDesk, ManualIntent
@@ -266,26 +294,46 @@ class Experiment:
                 router.stage(name, getattr(self._stages, name).model)
         return router
 
-    def _reasoning(self, models):
+    def _reasoning(self, goals, models, tools):
         """Return the reasoning options and a function that adds the model to the known providers."""
         chosen = self._stages.reasoner
         if chosen.mode != "llm":
             return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
         found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
+        provider, timeout, allowance = found.client, found.model.timeout, asdict(found.allowance)
+        if tools is not None:
+            from ..reasoning.providers.tool_provider import ToolProvider
+            limits, mode = self._stages.tools, self._stages.tools.mode
+            # One review is many questions here. They share its time, and it may spend for all of them.
+            timeout = min(60, max(timeout, 0.95 * self._settings.review.timeout - WAIT))
+            most = ToolProvider.questions(limits, mode)
+            provider = ToolProvider(found.client, tools, limits, found.allowance, mode=mode, subject=self._subject(goals),
+                                    answer=found.model.timeout, seconds=timeout)
+            allowance |= {key: most * allowance[key] for key in ("input_tokens", "output_tokens", "cost_micros")}
 
         def add(registry):
-            registry.register(name, lambda: found.client)
+            registry.register(name, lambda: provider)
             registry.session = partial(registry.session, meter=found.meter)
 
-        options = {"provider": {"name": name}, "timeout": found.model.timeout, "allowance": asdict(found.allowance)}
+        options = {"provider": {"name": name}, "timeout": timeout, "allowance": allowance}
         return options | ({"fallback": {"name": "deterministic"}} if chosen.fallback != "none" else {}), add
 
-    def _reasoner(self, goals, context, readings, evidence, models=None):
+    def _subject(self, goals):
+        """Return a function that finds the controller and node of a request while its goal stands."""
+        places = {resource: (controller, node) for controller, node, resource in self._nodes()}
+
+        def subject(request):
+            now = goals.inspect(request.view.goal)
+            stands = now.revision == request.view.revision and not now.terminal_reason
+            return places.get(now.goal.resource_id) if stands else None
+        return subject
+
+    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
-        reasoning, providers = self._reasoning(models)
+        reasoning, providers = self._reasoning(goals, models, tools)
         kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
@@ -295,7 +343,7 @@ class Experiment:
             "reasoning": reasoning}
         return ContextReviews(
             parts, goals, context, readings, evidence, every=1,
-            limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers},
+            limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers} | ({"records": tools.taken} if tools else {}),
             clock=self._clock)
 
     def _assurance(self):

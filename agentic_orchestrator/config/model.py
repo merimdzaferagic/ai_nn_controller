@@ -139,6 +139,7 @@ class Model:
     effort: str | None = option(optional(one_of("low", "medium", "high")), None)
     concurrency: int = option(count(1, 8), 1)
     retries: int = option(count(0, 3), 1)
+    tool_calls: bool = option(flag, True)    # whether the endpoint understands them
     goal_text: bool = option(flag, True)    # whether the words of a goal may be sent to it
     timeout: float = option(number(0.1, 60), 30)
     input_tokens: int = option(count(1, 10**6), 32_000)    # the most for one answer

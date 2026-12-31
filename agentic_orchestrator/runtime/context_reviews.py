@@ -62,6 +62,7 @@ class _ReviewConfig:
 class _SessionOptions:
     wait: float
     providers: Callable[[ContextRegistry], None] | None
+    records: Callable[[], list] = list    # of the tool calls since the last time
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +189,7 @@ class ContextReviews:
 
     async def __call__(self, review):
         self._pending = _PendingReview(review, "unanswered")
+        self._options.records()    # those of a review that was cut off
         if self._found() is None:
             return self._end(review, "no-context")
         own = self._own(review)
@@ -227,6 +229,10 @@ class ContextReviews:
             return ({"reason": "unanswered"},) * 2
         found, reason = pending.consultation, pending.reason
         shown, line = {"reason": reason}, {"reason": reason}
+        used = self._options.records()
+        if used:
+            shown["tools"] = used
+            line["tools"] = [{name: row[name] for name in ("tool", "status", "reason")} for row in used]
         if found is None:
             return shown, line
         shown["rounds"] = [{"provider": r.provider, "decision": r.decision,

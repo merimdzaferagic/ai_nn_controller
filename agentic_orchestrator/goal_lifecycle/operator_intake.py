@@ -101,10 +101,11 @@ class OperatorIntake:
     """Trusted setup supplies a goal book built with the assignments of these operators."""
 
     def __init__(self, book, found, clock, *, log=print, delay=REFUSAL_DELAY, timeout=TIMEOUT,
-                 intent=None):
+                 intent=None, tools=None):
         self._book, self._operators, self._clock = book, tuple(found), clock
         self._log, self._delay, self._timeout = log, delay, timeout
         self._open, self._intent = 0, intent    # an IntentDesk, or None to refuse plain words
+        self._tools = tools    # a McpToolExecutor, or None if operators choose no tools
         scopes = {o.name: o.scopes for o in self._operators}
         _require(all(view.goal.scope in scopes.get(view.goal.owner, ())
                      for view in book.snapshots() if not view.terminal_reason),
@@ -139,11 +140,15 @@ class OperatorIntake:
         entry = dict.fromkeys(("operator", "action", "goal", "revision"))
         try:
             operator, request = self._opened(raw, entry)
-            if self._intent is None or request.get("action") != "intent":
-                reply = dict(self._act(operator, request, entry), ok=True)
-            else:
-                entry["action"] = "intent"
+            action = request.get("action")
+            if self._intent is not None and action == "intent":
+                entry["action"] = action
                 reply = await self._understand(operator, request, entry)
+            elif self._tools is not None and action in ("tools", "tool"):
+                entry["action"] = action
+                reply = await self._look(operator, request)
+            else:
+                reply = dict(self._act(operator, request, entry), ok=True)
         except Exception as exc:  # noqa: BLE001 - as above
             reply = self._refusal(exc)
         return self._closed(entry, reply)
@@ -176,6 +181,25 @@ class OperatorIntake:
         result = "ok" if reply["ok"] else reply["error"]
         self._log(json.dumps(dict(entry, audit="goal-intake", result=result), sort_keys=True))
         return reply, result != "unauthorized" and entry["operator"] is not None
+
+    async def _look(self, operator, request):
+        """List the tools that only look, or use one. The checks are those for a model."""
+        scope = {resource for _, resource in operator.scopes}
+
+        def inside(tool, node):
+            return f"node:{tool.controller}:{node}" in scope
+
+        if request["action"] == "tools":
+            _require(set(request) == {"action"}, "invalid request")
+            return {"ok": True, "tools": [
+                {"id": t.id, "about": t.about, "nodes": [n for n in t.nodes if inside(t, n)],
+                 "arguments": t.definition()["function"]["parameters"]} for t in self._tools.catalogue.tools()]}
+        _require(set(request) == {"action", "tool", "arguments"} and type(request["arguments"]) is dict, "invalid request")
+        found = await self._tools.run(request["tool"], request["arguments"], allowed=lambda tool, arguments: (
+            not tool.nodes or inside(tool, arguments["node_id"])))
+        if found.status != "ok":
+            raise Refused(found.reason)
+        return found.document() | {"ok": True}
 
     async def _understand(self, operator, request, entry):
         """Make a goal from plain words. A repeated request finds the same goal and asks no model."""
