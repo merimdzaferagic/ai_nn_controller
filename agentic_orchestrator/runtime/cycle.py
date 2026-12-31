@@ -1,0 +1,174 @@
+"""What happens to a finished judgement: the configured stages, one after another, and then the end or the next look.
+
+    evidence -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution -> next review
+
+The coordinator gathers the evidence and asks for the judgement. This part runs the stages in
+brackets that the configuration names, and no other. A stage that fails leaves its reason and
+no result, and is never taken as a consent. Nothing here can carry out what a stage suggests.
+"""
+
+from abc import ABC, abstractmethod
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, field
+
+from ..goal_lifecycle.conditions import conditions, met
+
+MAX_GOALS = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What came of one stage. details are for display and stay out of the log."""
+
+    status: str
+    reason: str | None = None
+    details: dict | None = None
+
+    def document(self, *, private):
+        doc = {"status": self.status} | ({"reason": self.reason} if self.reason else {})
+        return doc | (self.details if private and self.details else {})
+
+
+class Stage(ABC):
+    """One step after the judgement. mode says how it decides, and seconds how long it may take."""
+
+    name: str
+    mode: str
+    seconds: float
+
+    @abstractmethod
+    async def run(self, turn) -> Outcome: ...
+
+
+@dataclass(slots=True)
+class Turn:
+    """What the stages of one review share. Each one may add to it."""
+
+    review: object
+    view: object    # the goal as it was judged
+    decision: str
+    answer: object = None    # the ContextResponse, if there is one
+    candidate: object = None
+    earlier: list = field(default_factory=list)    # what is known about earlier choices, for a model
+    notes: dict = field(default_factory=dict)
+
+    @property
+    def goal(self):
+        return self.view.goal
+
+    @property
+    def values(self):
+        return {r.metric: r.value for r in self.review.readings}
+
+    @property
+    def evidence(self):
+        return tuple(r.observation_id for r in self.review.readings)
+
+    def describe(self, words):
+        """Return what a model may know. words says whether the text of the goal may be told."""
+        now = self.review.started_at
+        found = {"readings": [{"metric": r.metric, "value": r.value, "unit": r.unit, "age_seconds": round(now - r.measured_at, 1)}
+                              for r in self.review.readings],
+                 "judgement": {"decision": self.decision} | ({
+                     "rationale": self.answer.rationale, "uncertainty": self.answer.uncertainty} if self.answer else {})}
+        if words:
+            found["goal"] = {"objective": self.goal.objective, "constraints": list(self.goal.constraints)}
+        return found | ({"earlier": list(self.earlier)} if self.earlier else {})
+
+
+@dataclass(frozen=True, slots=True)
+class Ending:
+    """When a goal needs no further review. units maps the known metrics to their units.
+
+    steady is how many reviews in a row must see all measurable limits hold, and None never ends a
+    goal in this way. repeats is how often the same suggestion may come while nothing changes, and
+    0 means always.
+    """
+
+    units: dict
+    steady: int | None = 2
+    repeats: int = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    document: dict
+    line: dict
+    ending: str | None
+
+
+class Cycle:
+    """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
+
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None):
+        self._book, self.stages, self._ending = book, tuple(stages), ending
+        self._mode, self._answer = mode, answer
+        self._held, self._same = OrderedDict(), OrderedDict()
+
+    def _stands(self, review):
+        view = self._book.inspect(review.goal)
+        return view if view.revision == review.revision and not view.terminal_reason else None
+
+    async def run(self, review, decision):
+        """Return what came of all stages for one judgement."""
+        view = self._stands(review)
+        done = [("reasoning", self._mode, Outcome(decision))]
+        turn = Turn(review, view, decision, self._answer(review))
+        for stage in self.stages if view else ():
+            outcome = await self._one(stage, turn)
+            if self._stands(review) is None:    # what was found is about something that is over
+                outcome, turn.candidate = Outcome("stopped", "goal"), None
+            done.append((stage.name, stage.mode, outcome))
+            if outcome.status == "stopped":
+                break
+        ending = self._ends(turn) if view and self._stands(review) else None
+        return Result(self._describe(done, turn, ending, private=True), self._describe(done, turn, ending, private=False), ending)
+
+    @staticmethod
+    async def _one(stage, turn):
+        try:
+            async with asyncio.timeout(stage.seconds):
+                return await stage.run(turn)
+        except TimeoutError:
+            return Outcome("failed", "timeout")
+        except Exception:  # noqa: BLE001 - one stage must not end the session, and never counts as a consent
+            return Outcome("failed", "error")
+
+    @staticmethod
+    def _describe(done, turn, ending, *, private):
+        doc = {"stages": [{"stage": name, "mode": mode, **outcome.document(private=private)} for name, mode, outcome in done]}
+        if turn.candidate:
+            doc["candidate"] = turn.candidate.document() if private else turn.candidate.id
+        return doc | {"execution": "none", "next": ending or "review"}
+
+    # The end
+
+    def _count(self, table, goal, key):
+        """Return how often the key has come for this goal without another one in between."""
+        known, count = table.pop(goal, (None, 0))
+        count = count + 1 if known == key else 1
+        table[goal] = key, count
+        while len(table) > MAX_GOALS:
+            table.popitem(last=False)
+        return count
+
+    def _ends(self, turn):
+        goal, ending = turn.goal, self._ending
+        limits = conditions(goal.constraints, ending.units) if ending.steady else None
+        if limits:
+            holds = self._count(self._held, goal.record_id, (turn.view.revision, met(limits, turn.values) is True))
+            if self._held[goal.record_id][0][1] and holds >= ending.steady:
+                return "achieved"
+        if ending.repeats and turn.candidate:
+            key = turn.view.revision, turn.candidate.what, tuple(sorted(turn.values.items()))
+            if self._count(self._same, goal.record_id, key) >= ending.repeats:
+                return "no-progress"
+        elif not turn.candidate:
+            self._same.pop(goal.record_id, None)
+        return None
+
+    def again(self, goal):
+        """Forget what counted towards the end, because someone wants to go on."""
+        self._held.pop(goal, None)
+        self._same.pop(goal, None)

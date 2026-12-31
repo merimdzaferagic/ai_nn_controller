@@ -168,6 +168,9 @@ class Review:
     retry: float = option(number(0.05, 3600), 5)
     retries: int = option(count(0, 100), 3)
     freshness: float = option(number(0.1, 3600), 120)    # the oldest reading that still counts
+    achieved: str = option(one_of("stop", "watch"), "stop")    # once every limit of a goal is measurable and holds
+    steady: int = option(count(1, 100), 2)    # reviews in a row that must see it
+    repeats: int = option(count(0, 1024), 5)    # of the same suggestion while nothing changes. 0: no limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,13 +242,80 @@ class Reasoner:
 
 
 @dataclass(frozen=True, slots=True)
+class Limit:
+    """The values of one input that may be suggested."""
+
+    name: str = option(name, key=True)
+    low: float | None = option(optional(number(-1e15, 1e15)), None)
+    high: float | None = option(optional(number(-1e15, 1e15)), None)
+    choices: tuple[str, ...] = option(items(text(256), unique=""), ())
+
+    def __post_init__(self):
+        if bool(self.choices) is (self.low is not None and self.high is not None) or self.choices and (self.low, self.high) != (None, None):
+            raise Invalid("", "needs low and high, or choices")
+        if not self.choices and self.low > self.high:
+            raise Invalid("", "low is above high")
+
+    def allows(self, value):
+        if self.choices:
+            return value in self.choices
+        return type(value) in (int, float) and self.low <= value <= self.high
+
+
+@dataclass(frozen=True, slots=True)
+class When:
+    """A condition on a described metric, for the choice by a fixed rule."""
+
+    metric: str = option(name)
+    above: float | None = option(optional(number(-1e15, 1e15)), None)
+    below: float | None = option(optional(number(-1e15, 1e15)), None)
+
+    def __post_init__(self):
+        if self.above is self.below is None:
+            raise Invalid("", "needs above or below")
+
+    def holds(self, value):
+        return (type(value) in (int, float) and (self.above is None or value > self.above)
+                and (self.below is None or value < self.below))
+
+
+@dataclass(frozen=True, slots=True)
+class Expect:
+    """What a described metric should show after an operation."""
+
+    metric: str = option(name)
+    low: float = option(number(-1e15, 1e15))
+    high: float = option(number(-1e15, 1e15))
+
+    def __post_init__(self):
+        if self.low > self.high:
+            raise Invalid("", "low is above high")
+
+
+@dataclass(frozen=True, slots=True)
+class Operation:
+    """One operation of an app that may be suggested. This list permits no call."""
+
+    app: str = option(text(128))
+    operation: str = option(name)    # without the name of the app
+    purpose: str = option(text(512))
+    controller: str | None = option(optional(name), None)    # null: any one that has the app
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64), ())    # empty: every node in scope
+    limits: tuple[Limit, ...] = option(table(Limit, most=32), ())
+    values: Data = option(data(dict), Data())    # for the choice by a fixed rule
+    when: tuple[When, ...] = option(items(part(When), most=16), ())
+    expect: tuple[Expect, ...] = option(items(part(Expect), unique="metric", most=16), ())
+    lifetime: float = option(number(1, 3600), 300)    # seconds that a suggestion stays open
+
+
+@dataclass(frozen=True, slots=True)
 class Planning:
     """Suggests one of the reviewed operations below. It never carries one out."""
 
     enabled: bool = option(flag, False)
     mode: str = option(one_of(*MODES), "llm")
     model: str = option(name, "default")
-    operations: Data = option(data(list), Data("[]"))
+    operations: tuple[Operation, ...] = option(items(part(Operation)), ())
 
 
 @dataclass(frozen=True, slots=True)

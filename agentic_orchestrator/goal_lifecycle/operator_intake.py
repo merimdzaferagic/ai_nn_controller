@@ -105,6 +105,7 @@ class OperatorIntake:
         self._book, self._operators, self._clock = book, tuple(found), clock
         self._log, self._delay, self._timeout = log, delay, timeout
         self._open, self._intent = 0, intent    # an IntentDesk, or None to refuse plain words
+        self._offers = {}
         self._tools = tools    # a McpToolExecutor, or None if operators choose no tools
         scopes = {o.name: o.scopes for o in self._operators}
         _require(all(view.goal.scope in scopes.get(view.goal.owner, ())
@@ -147,6 +148,9 @@ class OperatorIntake:
             elif self._tools is not None and action in ("tools", "tool"):
                 entry["action"] = action
                 reply = await self._look(operator, request)
+            elif action in self._offers:
+                entry["action"] = action
+                reply = dict(await self._offers[action](operator, request, lambda key: self._mine(operator, key)), ok=True)
             else:
                 reply = dict(self._act(operator, request, entry), ok=True)
         except Exception as exc:  # noqa: BLE001 - as above
@@ -181,6 +185,14 @@ class OperatorIntake:
         result = "ok" if reply["ok"] else reply["error"]
         self._log(json.dumps(dict(entry, audit="goal-intake", result=result), sort_keys=True))
         return reply, result != "unauthorized" and entry["operator"] is not None
+
+    def offer(self, action, handler):
+        """Answer one more action. handler(operator, request, mine) gets a checked operator.
+
+        mine(goal) returns a goal of this operator, and raises KeyError for any other one.
+        """
+        _require(action not in self._offers and action not in _FIELDS, "a known action")
+        self._offers[action] = handler
 
     async def _look(self, operator, request):
         """List the tools that only look, or use one. The checks are those for a model."""

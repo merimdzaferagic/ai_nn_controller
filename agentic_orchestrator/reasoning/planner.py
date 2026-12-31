@@ -53,6 +53,7 @@ class _Slot:
     last: float | None = None
     spent: int = 0
     cancelled: bool = False
+    resting: int | None = None    # the revision that needs no further review
 
 
 class ReviewPlanner:
@@ -102,6 +103,19 @@ class ReviewPlanner:
         slot = self._slots.get(goal_id)
         if slot:
             slot.cancelled = True
+
+    def rest(self, goal_id, revision):
+        """Review this revision of a goal no more, until it changes or somebody wakes it."""
+        if goal_id in self._slots:
+            self._slots[goal_id].resting = revision
+
+    def wake(self, goal_id, at):
+        """Review a followed goal at this time or soon after it. Its budget still counts."""
+        if goal_id not in self._slots:
+            return False
+        slot = self._slots[goal_id]
+        slot.resting = None
+        return not slot.cancelled and self.track(goal_id, None, observe_at=at) == "tracked"
 
     def release(self, goal_id):
         """Make room by forgetting a withdrawn goal. Its ID can never be active again."""
@@ -171,6 +185,8 @@ class ReviewPlanner:
             if view.revision != slot.revision:
                 slot.revision, slot.last = view.revision, None
                 slot.watch = self._policies.trigger.watch()
+            if slot.resting == view.revision:
+                continue
             if not found.sufficient:
                 fallback = Step("observe", key, missing=found.missing)
                 continue

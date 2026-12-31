@@ -217,6 +217,12 @@ class ContextReviews:
 
     # Afterwards
 
+    def answer(self, review):
+        """Return the checked response to a review that observe() has not taken yet, or None."""
+        pending = self._pending
+        found = pending.consultation if pending and pending.review is review else None
+        return found.advice.response if found and found.advice else None
+
     def observe(self, review, run=None, request=None):
         """Return what belongs to a finished review, for display and for the log.
 

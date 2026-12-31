@@ -73,6 +73,9 @@ review:                 # one look at one goal
   retry: 5              # seconds before a failed review is tried again
   retries: 3
   freshness: 120        # seconds after which a reading no longer counts
+  achieved: stop        # or watch. Counts only if every limit of the goal is measurable: "gain >= 45"
+  steady: 2             # reviews in a row that must see these limits hold
+  repeats: 5            # of the same suggestion while nothing changes, then the goal rests. 0: no limit
 
 budgets:                # all model calls of one session together
   input_tokens: 1000000

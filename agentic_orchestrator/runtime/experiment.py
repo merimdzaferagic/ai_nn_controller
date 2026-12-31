@@ -26,7 +26,7 @@ _NEEDS = {name: ("reasoner",) for name in (
 _NEEDS |= {"learning": ("evaluation",)}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
-_READY = {"intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
+_READY = {"planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
           "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
@@ -94,6 +94,8 @@ class Experiment:
             self._check_intent()
         if self._stages.tools.enabled:
             self._check_tools()
+        if self._stages.planning.enabled:
+            self._check_planning()
         for stage in on:
             for need in _NEEDS.get(stage, ()):
                 if need not in on:
@@ -125,6 +127,23 @@ class Experiment:
             raise Invalid("stages.tools.mode", "needs stages.reasoner.mode: llm")
         if mode == "llm" and not self._settings.model(reasoner.model).tool_calls:
             raise Invalid("stages.tools.mode", "llm needs a model with tool_calls: true")
+
+    def _check_planning(self):
+        """Every entry must be about something in scope that is described."""
+        planning = self._stages.planning
+        if not planning.operations:
+            raise Invalid("stages.planning.operations", "needs at least one operation")
+        for at, entry in enumerate(planning.operations):
+            where = f"stages.planning.operations[{at}]"
+            rows = [c for c in self._controllers if entry.controller in (None, c.name)]
+            if not rows:
+                raise Invalid(f"{where}.controller", "no such enabled controller")
+            if not set(entry.nodes) <= {node for c in rows for node in c.nodes}:
+                raise Invalid(f"{where}.nodes", "names a node that is not in scope")
+            known = {m.label for c in rows for m in c.metrics}
+            for name in ("when", "expect"):
+                if not {item.metric for item in getattr(entry, name)} <= known:
+                    raise Invalid(f"{where}.{name}", "names a metric that no controller describes")
 
     def _check_intent(self):
         intent = self._stages.intent
@@ -167,7 +186,9 @@ class Experiment:
             parts.append(Part("assurance", self._assurance))
         if stages.reasoner.enabled:
             more = tuple(name for name in ("assurance",) if getattr(stages, name).enabled)
-            parts.append(Part("loop", self._loop, ("goals", "evidence", "reasoner", *more), run=lambda loop: loop.run()))
+            asks = models if self._uses_model("planning") else ()
+            parts.append(Part("loop", self._loop, ("goals", "context", "evidence", "operators", "reasoner", *asks, *more),
+                              run=lambda loop: loop.run()))
         return parts
 
     @property
@@ -358,13 +379,51 @@ class Experiment:
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _loop(self, goals, evidence, reasoner, assurance=None):
+    def _cycle(self, goals, context, operators, reasoner, models, wake):
+        """Return the stages that follow a judgement. Only the enabled ones are built."""
+        from .cycle import Cycle, Ending
+        review, stages = self._settings.review, []
+        if self._stages.planning.enabled:
+            stages.append(self._planning(goals, context, operators, models, wake))
+        units = {m.label: m.unit for c in self._controllers for m in c.metrics}
+        return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
+                     mode=self._stages.reasoner.mode, answer=reasoner.answer)
+
+    def _planning(self, goals, context, operators, models, wake):
+        from ..reasoning.candidates import CandidateDesk
+        from ..reasoning.planning import ManualPlanning, ModelPlanning, Planning, RulePlanning, Suggestions
+        chosen = self._stages.planning
+        places = {resource: (controller, node) for controller, node, resource in self._nodes()}
+        desk = CandidateDesk(goals, context, chosen.operations, places, clock=self._clock)
+        strategy = (ModelPlanning(models.stage("planning", chosen.model)) if chosen.mode == "llm"
+                    else {"deterministic": RulePlanning, "manual": ManualPlanning}[chosen.mode]())
+        asked = Suggestions(desk, wake)
+        operators.offer("suggest", asked.suggest)
+        operators.offer("suggestions", asked.suggestions)
+        return Planning(desk, strategy)
+
+    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None):
         from ..context.inventory import LISTED
+        from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
         from .coordinator import Coordinator, Limits
-        review = self._settings.review
-        return Coordinator(
+        review, loop = self._settings.review, None
+
+        def wake(view):
+            if view.goal.state != "active" or view.terminal_reason or not loop.wake(view):
+                raise Refused("not-active")
+
+        async def again(operator, request, mine):
+            if request.keys() != {"action", "goal"}:
+                raise ValueError("invalid request")
+            wake(mine(request["goal"]))
+            return {"state": "review soon"}
+
+        operators.offer("review", again)
+        loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
+            cycle=self._cycle(goals, context, operators, reasoner, models, wake),
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
+        return loop

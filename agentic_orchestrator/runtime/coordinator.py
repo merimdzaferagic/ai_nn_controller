@@ -68,7 +68,7 @@ class Coordinator:
 
     def __init__(self, book, collector, adviser, needs, *, policies=None, follow=(),
                  limits=Limits(), clock=time.time, log=None, consultants=None,
-                 assurance=None, journal=None, actions=None, observer=None):
+                 assurance=None, journal=None, actions=None, observer=None, cycle=None):
         self._book, self._collector, self._adviser = book, collector, adviser
         self._needs, self._limits, self._clock = dict(needs), limits, clock
         self._planner = ReviewPlanner(book, collector, clock, policies, reviews=limits.reviews)
@@ -92,6 +92,7 @@ class Coordinator:
         self._observer = observer
         if observer is not None:
             observer.join(journal and journal.journal, self._actions and self._actions.confirm)
+        self._cycle, self._resting = cycle, {}    # {goal: (revision, why it needs no review)}
         self._log = log or (lambda line: None)
         self._results = deque(maxlen=limits.results)
         self._counts, self._tries, self._ended = Counter(), Counter(), set()
@@ -143,7 +144,17 @@ class Coordinator:
             found["actions"] = self._actions.status()
         if self._observer:
             found["context"] = self._observer.status()
+        if self._cycle:
+            found["resting"] = {goal: why for goal, (_, why) in self._resting.items()}
         return found
+
+    def wake(self, view):
+        """Review a goal soon, also one that has ended here. Say whether the session follows it."""
+        self._resting.pop(view.goal.record_id, None)
+        if self._cycle:
+            self._cycle.again(view.goal.record_id)
+        self._track()
+        return self._planner.wake(view.goal.record_id, self._clock())
 
     # Sources
 
@@ -185,6 +196,8 @@ class Coordinator:
         try:
             for view in self._book.snapshots():
                 goal = view.goal
+                if self._resting.get(goal.record_id, (view.revision,))[0] != view.revision:
+                    del self._resting[goal.record_id]
                 if view.terminal_reason:
                     self._planner.release(goal.record_id)
                     self._tries.pop(goal.record_id, None)
@@ -205,11 +218,16 @@ class Coordinator:
             step = self._planner.next()
             if step.review:
                 step, review, advice = await self._ask(step.review)
-                notes, decision = (), None
+                notes, decision, cycle = (), None, None
                 if step.reason == "proposed":
                     notes, decision = await asyncio.gather(
                         self._consult(review), self._assure(step, review, advice))
-                self._record(step, review, advice, notes, decision)
+                    if self._cycle:
+                        cycle = await self._cycle.run(review, step.intent)
+                        if cycle.ending:
+                            self._planner.rest(review.goal, review.revision)
+                            self._resting[review.goal] = review.revision, cycle.ending
+                self._record(step, review, advice, notes, decision, cycle)
                 if self._late:
                     return
             else:
@@ -292,7 +310,7 @@ class Coordinator:
             self._said[step.goal] = step
             self._record(step)
 
-    def _record(self, step, review=None, advice=None, notes=(), decision=None):
+    def _record(self, step, review=None, advice=None, notes=(), decision=None, cycle=None):
         if review:
             self._said.clear()
         self._counts[step.reason] += 1
@@ -309,6 +327,8 @@ class Coordinator:
             line["notes"] = [{"name": n.name, "kind": n.kind, "reason": n.reason} for n in notes]
         if decision:  # digests and references only
             entry["decision"] = line["decision"] = decision
+        if cycle:
+            entry["cycle"], line["cycle"] = cycle.document, cycle.line
         if self._journal and step.reason == "proposed":
             entry["run"] = line["run"] = self._journal.review(review, step.intent, notes, decision)
         if self._actions and step.reason == "proposed":
