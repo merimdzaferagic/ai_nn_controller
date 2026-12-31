@@ -130,9 +130,10 @@ class Evaluation:
         while True:
             failed = False
             for trial in self.book.all():
-                if trial.state == "observing":
+                # One can also wait for its judgement because the service or the store failed in between.
+                if trial.state == "observing" or trial.state == "waiting" and self.judge.mode != "manual":
                     try:
-                        await self._look(trial)
+                        await (self._look if trial.state == "observing" else self._finish)(trial)
                     except (OSError, ValueError):    # the store. The trial stays as it was, and the next look tries again
                         failed = True
             if failed != self.failed:
@@ -157,7 +158,7 @@ class Evaluation:
             self.book.cancel(trial.id)
             self._say("cancelled", trial=trial.id)
             return
-        now, over = self._clock(), self._clock() >= trial.until
+        over = self._clock() >= trial.until
         wanted = {row[0] for row in trial.expect}
         fresh = [r for r in evidence(self._collector) if r.resource == trial.resource and r.metric in wanted
                  and trial.applied["at"] < r.measured_at <= trial.until]
@@ -169,7 +170,7 @@ class Evaluation:
             taken |= {r.metric: r.measured_at for r in chosen}
         if over:
             self._seen.pop(trial.id, None)
-            await self._finish(self.book.conclude(trial.id, self._doubts(trial)), now)
+            await self._finish(self.book.conclude(trial.id, self._doubts(trial)))
 
     def _doubts(self, trial):
         """Say what else could explain the values. None of it proves a cause either."""
@@ -183,7 +184,7 @@ class Evaluation:
             doubts.append("another-change")
         return doubts
 
-    async def _finish(self, trial, now):
+    async def _finish(self, trial):
         outcome, by, opinion = await self.judge.judge(trial)
         if outcome is None:
             self._say("waiting", trial=trial.id, check=trial.check)

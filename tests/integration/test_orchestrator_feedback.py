@@ -192,6 +192,41 @@ def test_a_model_that_fails_leaves_the_measurement(tmp_path):
     session(tmp_path, check, answer=lambda m: 500 if is_judge(m) else advice(m), stages=on("llm"))
 
 
+@pytest.mark.parametrize("wrong", ["no JSON", {}, {"outcome": "success"}, {"outcome": ["success"], "reason": "x", "uncertainty": 0}])
+def test_a_malformed_judgement_leaves_the_measurement(tmp_path, wrong):
+    async def check(parts, lab, model):
+        await carry_out(parts, lab, 50.0)
+        found, = await judged(parts)
+        assert (found["outcome"], found["by"]) == ("success", "rule") and found["opinion"]["failed"]
+        assert parts["loop"].status()["state"] == "running"
+    session(tmp_path, check, answer=lambda m: wrong if is_judge(m) else advice(m), stages=on("llm"))
+
+
+def test_a_judgement_that_was_interrupted_is_made_up_for(tmp_path):
+    """The readings were concluded, and then the service stopped before the judgement was written down."""
+    from agentic_orchestrator.goal_lifecycle.storage import FileStore
+    from agentic_orchestrator.retrieval.outcomes import NAMESPACE
+    places = {name: tmp_path / name for name in ("goals", "outcomes")}
+    for place in places.values():
+        place.mkdir(mode=0o700)
+    kept = {"persistence": {name: str(place) for name, place in places.items()}}
+
+    async def first(parts, lab, model):
+        await carry_out(parts, lab, 50.0)
+        await judged(parts)
+    session(tmp_path, first, answer=lambda m: 500 if is_judge(m) else advice(m), stages=on("llm"), **kept)
+    store = FileStore(str(places["outcomes"]), name="outcomes.json", namespace=NAMESPACE)
+    with store.transaction():
+        payload, = store.read(NAMESPACE)
+        payload["trials"][0] |= {"outcome": None, "by": None, "opinion": None}
+        store.write(NAMESPACE, payload)
+
+    async def second(parts, lab, model):
+        found, = await judged(parts)
+        assert (found["outcome"], found["check"]) == ("success", "success")
+    session(tmp_path, second, goal=False, stages=on("llm"), answer=lambda m: 500 if is_judge(m) else advice(m), **kept)
+
+
 def test_a_person_judges_and_the_measurement_stays_beside_it(tmp_path):
     async def check(parts, lab, model):
         key = await carry_out(parts, lab, 20.0)
