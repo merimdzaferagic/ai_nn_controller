@@ -117,14 +117,15 @@ class Experiment:
         if self._controllers:
             parts.append(Part("context", self._context, run=lambda context: context.run()))
         if stages.reasoner.enabled:
-            parts.append(Part("evidence", self._evidence, ("context",)))
+            parts.append(Part("readings", self._readings, ("context",)))
+            parts.append(Part("evidence", self._evidence, ("context", "readings")))
         if settings.operators:
             parts.append(Part("operators", self._intake, ("goals",), listen=lambda intake: intake.listen()))
         models = ("models",) if any(self._uses_model(name) for name in stages.enabled) else ()
         if models:
             parts.append(Part("models", self._models))
         if stages.reasoner.enabled:
-            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "evidence", *models),
+            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *models),
                               run=lambda reasoner: reasoner.run()))
         if stages.assurance.enabled:
             parts.append(Part("assurance", self._assurance))
@@ -193,25 +194,22 @@ class Experiment:
                           retry=min(2, limits.every), most=max(300, limits.every), remember=limits.freshness))
 
     def _meanings(self):
-        """State what the configuration says about the nodes, in the form of a reviewed profile."""
-        from ..context.contracts import MAX_VALIDITY
-        from ..context.semantics import SCHEMA, SemanticCatalogue
-        start, documents = int(self._clock()) - 60, []
-        for one in self._controllers:
-            raw = json.dumps({
-                "schema": SCHEMA, "profile": f"scope-{one.name}", "revision": "1.0.0", "controller": one.name,
-                "environment_type": self._place[0], "environment_id": self._place[1],
-                "valid_from": start, "valid_until": start + MAX_VALIDITY,
-                "nodes": [{"node": node, "domain": DOMAIN} for node in one.nodes]})
-            documents.append((raw, hashlib.sha256(raw.encode()).hexdigest()))
-        return SemanticCatalogue.build([{"name": DOMAIN}], documents)
+        from ..context.scope import ScopeCatalogue
+        return ScopeCatalogue(self._controllers, self._place, DOMAIN, int(self._clock()) - 60)
 
-    def _evidence(self, context):
+    def _readings(self, context):
+        from ..context.readings import DiscoveredReadings, rules
+        return DiscoveredReadings(context, [rule for c in self._controllers for rule in rules(c)], clock=self._clock)
+
+    def _evidence(self, context, readings):
         from ..context.inventory import InventorySource
         from ..observation.collector import Collector
-        return Collector(*self._place, tuple(
-            InventorySource(context, c.name, c.nodes, max_age=self._settings.review.freshness, clock=self._clock)
-            for c in self._controllers if c.nodes), self._clock)
+        listed = tuple(InventorySource(context, c.name, c.nodes, max_age=self._settings.review.freshness, clock=self._clock)
+                       for c in self._controllers if c.nodes)
+        if readings.rules:
+            from ..observation.rest import rest_sources
+            listed += readings.sources(self._controllers, rest_sources({c.origin for c in self._controllers}))
+        return Collector(*self._place, listed, self._clock)
 
     def _policies(self):
         from ..context.inventory import LISTED
@@ -241,21 +239,21 @@ class Experiment:
         options = {"provider": {"name": name}, "timeout": found.model.timeout, "allowance": asdict(found.allowance)}
         return options | ({"fallback": {"name": "deterministic"}} if chosen.fallback != "none" else {}), add
 
-    def _reasoner(self, goals, context, evidence, models=None):
-        from ..context.bindings import ObservationBinder
+    def _reasoner(self, goals, context, readings, evidence, models=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
         reasoning, providers = self._reasoning(models)
-        size = {"max_bytes": MAX_VIEW, "names": True, "texts": True}
+        kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
+        size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
             "views": ContextBuilder(ViewPolicy(**size), ViewPolicy(domains=(DOMAIN,), **size)), "correlator": None,
-            "policies": (), "selector": None, "skills": {}, "partial": True, "request": (), "actions": (),
+            "policies": (), "selector": None, "skills": {}, "partial": True, "request": tuple(rule.source_id for rule in readings.rules), "actions": (),
             "changed": self._policies().trigger.watch().changed,
             "reasoning": reasoning}
         return ContextReviews(
-            parts, goals, context, ObservationBinder(context, (), None, clock=self._clock), evidence, every=1,
+            parts, goals, context, readings, evidence, every=1,
             limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers},
             clock=self._clock)
 
@@ -266,13 +264,18 @@ class Experiment:
             raise Invalid("stages.assurance.socket", "this setting is needed")
         return SocketAssurance(path)
 
+    def _wanted(self, listed, need):
+        """Return what a goal at each node looks at: the listing, and every described metric."""
+        metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
+        return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
+
     def _loop(self, goals, evidence, reasoner, assurance=None):
         from ..context.inventory import LISTED
         from ..observation.collector import Need
         from .coordinator import Coordinator, Limits
         review = self._settings.review
         return Coordinator(
-            goals, evidence, reasoner, {resource: (Need(LISTED),) for _, _, resource in self._nodes()},
+            goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))

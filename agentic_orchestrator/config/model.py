@@ -37,6 +37,52 @@ class Environment:
 
 
 @dataclass(frozen=True, slots=True)
+class Described:
+    """What one field of the nodes means. Without a known time it is described, but never evidence."""
+
+    field: str = option(text(256))    # exactly as the controller names it
+    unit: str = option(name)
+    name: str | None = option(optional(name), None)    # in goals and answers. null uses the field
+    type: str = option(one_of("number", "integer", "boolean", "state"), "number")
+    minimum: float | None = option(optional(number(-1e15, 1e15)), None)
+    maximum: float | None = option(optional(number(-1e15, 1e15)), None)
+    states: tuple[str, ...] = option(items(name, unique="", most=32), ())
+    max_age: float = option(number(0.1, 3600), 30)
+    time: str = option(one_of("unknown", "sent", "node"), "unknown")    # sent: measured anew for every message
+    time_field: str | None = option(optional(text(256)), None)    # node: the fields with its own time and sample
+    identity_field: str | None = option(optional(text(256)), None)
+    purpose: str | None = option(optional(text(512)), None)
+
+    def __post_init__(self):
+        name(self.label, "name")
+        if self.label == "inventory.listed":
+            raise Invalid("name", "this name is taken")
+        if self.type == "state" and not self.states or self.states and self.type != "state":
+            raise Invalid("states", "needed for the type state, and only for it")
+        if None not in (self.minimum, self.maximum) and self.minimum > self.maximum:
+            raise Invalid("maximum", "is below the minimum")
+        if (self.minimum, self.maximum) != (None, None) and self.type not in ("number", "integer"):
+            raise Invalid("minimum", "needs a number")
+        for key in ("time_field", "identity_field"):
+            if (getattr(self, key) is None) is (self.time == "node"):
+                raise Invalid(key, "needed for time: node, and only for it")
+
+    @property
+    def label(self):
+        return self.name or self.field
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    """A relation between two nodes that a person states. None is ever drawn from a name."""
+
+    source: str = option(node)
+    kind: str = option(name)
+    target: str = option(node)
+    directed: bool = option(flag, False)
+
+
+@dataclass(frozen=True, slots=True)
 class Controller:
     """One controller and the nodes that this experiment may read. Other nodes stay out of scope."""
 
@@ -44,7 +90,15 @@ class Controller:
     origin: str = option(_ADDRESS)
     nodes: tuple[str, ...] = option(items(node, unique="", most=64))
     enabled: bool = option(flag, True)
-    metrics: Data = option(data(list), Data("[]"))    # what a value means, if a reviewer needs it
+    metrics: tuple[Described, ...] = option(items(part(Described), unique="label", most=16), ())
+    relations: tuple[Link, ...] = option(items(part(Link), unique="", most=128), ())
+
+    def __post_init__(self):
+        for at, one in enumerate(self.relations):
+            if one.source == one.target or not {one.source, one.target} <= set(self.nodes):
+                raise Invalid(f"relations[{at}]", "needs two different nodes of this controller")
+        if len({m.field for m in self.metrics}) != len(self.metrics):
+            raise Invalid("metrics", "repeated field")
 
 
 @dataclass(frozen=True, slots=True)

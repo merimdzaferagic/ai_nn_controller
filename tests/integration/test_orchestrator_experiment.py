@@ -65,11 +65,11 @@ def names(tmp_path, **changes):
 
 
 def test_only_the_enabled_parts_and_what_they_need_are_planned(tmp_path):
-    assert names(tmp_path) == ("goals", "context", "evidence", "operators", "reasoner", "loop")
+    assert names(tmp_path) == ("goals", "context", "readings", "evidence", "operators", "reasoner", "loop")
     assert names(tmp_path, stages={}) == ("goals", "context", "operators")
     assert Experiment(resolve.settings({"version": 1, "enabled": True})).names == ("goals",)
     on = {"reasoner": {"enabled": True, "mode": "deterministic"}, "assurance": {"enabled": True, "socket": "/run/a.sock"}}
-    assert names(tmp_path, stages=on) == ("goals", "context", "evidence", "operators", "reasoner", "assurance", "loop")
+    assert names(tmp_path, stages=on) == ("goals", "context", "readings", "evidence", "operators", "reasoner", "assurance", "loop")
 
 
 @pytest.mark.parametrize("changes, words", [

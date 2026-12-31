@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+import time
 
 INSTANCE = "6f6a7a52-7f5e-4f0c-9d5e-000000000001"
 EMPTY = {"type": "object", "properties": {}, "required": []}
@@ -19,6 +20,7 @@ class Lab:
         self.name, self.instance = name, instance
         self.apps = {"Demo": (3, 8)} if apps is None else apps
         self.gets, self.calls, self.down = [], [], False
+        self.values, self.sent, self.fields = {}, 0, ["gain"]    # {node: values}, one new message per question
 
     def tools(self, app):
         """Describe the same tools as the controller generates for such an app."""
@@ -30,6 +32,16 @@ class Lab:
             f"{app}_get_command_result": ("command_result", schema(receipt_id={"type": "string"})),
             f"{app}_set_gain": ("control", schema(node_id=node, gain={"type": "number", "minimum": 0, "maximum": 100})),
             f"{app}_tune_once": ("agent_controlled", schema(node_id=node, gain={"type": "number", "minimum": 0, "maximum": 100}))}
+
+    def export(self):
+        """Return the latest message of every node, sent just now."""
+        self.sent, now, nodes = self.sent + 1, time.time(), sorted({n for own in self.apps.values() for n in own})
+        apps = {n: {a: {"measurements": list(self.fields)} for a, own in self.apps.items() if n in own} for n in nodes}
+        return {"schema": "controller-observations/1", "instance": self.instance, "now": now, "next": self.sent * 100,
+                "nodes": {str(n): {"status": "ok" if n in self.values else "none", "gap": False, "refused": 0, "apps": apps[n]} for n in nodes},
+                "observations": [{"seq": self.sent * 100 - 50 + at, "node": n, "values": self.values[n], "sent_at": now, "received_at": now,
+                                  "source": str(n), "message_id": f"m-{self.sent}-{n}", "correlation_id": None, "stale": False}
+                                 for at, n in enumerate(nodes) if n in self.values]}
 
     def page(self, path):
         """Return the document of a path, or None."""
@@ -43,10 +55,12 @@ class Lab:
                               "time_interval": None} for app, nodes in self.apps.items()], "total": len(self.apps)}
         if path == "/observations?limit=1":
             return {"schema": "controller-observations/1", "instance": self.instance}
+        if path.startswith("/observations?"):
+            return self.export()
         if parts[0] == "apps" and parts[-1] == "info" and parts[1] in self.apps:
             nodes = self.apps[parts[1]]
             return {"app_name": parts[1], "aic_app_id": 1, "cell_ids": list(nodes), "control_loop_update_time": 1,
-                    "read_measurements": {str(n): ["gain"] for n in nodes}, "control_functions": {str(n): ["SET_GAIN"] for n in nodes},
+                    "read_measurements": {str(n): list(self.fields) for n in nodes}, "control_functions": {str(n): ["SET_GAIN"] for n in nodes},
                     "command_acknowledgments": False}
         if parts[:2] == ["mcp", "tools"] and parts[-1] in self.apps:
             own = [{"name": n, "description": "DUMMY", "inputSchema": s} for n, (_, s) in self.tools(parts[-1]).items()]

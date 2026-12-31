@@ -48,8 +48,8 @@ def test_a_check_shows_what_would_run_and_starts_nothing(tmp_path):
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout)
     assert found["valid"] is True and found["enabled"] is True and found["profile"] == "none"
-    assert found["parts"] == [["goals", []], ["context", []], ["evidence", ["context"]], ["operators", ["goals"]],
-                              ["reasoner", ["goals", "context", "evidence"]], ["loop", ["goals", "evidence", "reasoner"]]]
+    assert found["parts"] == [["goals", []], ["context", []], ["readings", ["context"]], ["evidence", ["context", "readings"]],
+                              ["operators", ["goals"]], ["reasoner", ["goals", "context", "readings", "evidence"]], ["loop", ["goals", "evidence", "reasoner"]]]
     assert found["stages"] == {"reasoner": {"mode": "deterministic"}} and found["models"] == {}
     assert found["controllers"] == {"lab": {"origin": "http://127.0.0.1:1", "nodes": ["3", "8"]}}
     assert found["settings"]["review"]["interval"] == 1

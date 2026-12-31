@@ -16,7 +16,20 @@ environment:            # the label of every reading
 #   origin: "http://aic_server:8000"
 #   nodes: [3, 8]
 #   enabled: true
-#   metrics: []         # what a value means, see the guide
+#   metrics:            # apps, nodes and tools are found. What a value means must be said
+#     - field: gain     # exactly as the controller names it
+#       unit: dB
+#       name: null      # in goals and answers, if the field is no plain name
+#       type: number    # number, integer, boolean or state
+#       minimum: null
+#       maximum: null
+#       states: []      # for the type state
+#       max_age: 30     # seconds
+#       time: unknown   # never evidence. sent: the node measures anew for every message
+#       time_field: null        # for time: node, the fields with its own time and sample
+#       identity_field: null
+#       purpose: null
+#   relations: []       # - {source: 3, kind: neighbour, target: 8, directed: false}
 controllers: []
 
 # Who may enter goals. Give one of token_file, token_env and token_sha256.
