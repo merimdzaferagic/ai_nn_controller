@@ -15,9 +15,11 @@ class Extensions:
     """Each mapping goes from a name to a function that receives the settings of its stage.
 
     memory returns a store with transaction(), read(query) and write(key, value, tags).
+    twin returns a Twin, which answers questions with ask(question).
     """
 
     memory: dict = field(default_factory=dict)
+    twin: dict = field(default_factory=dict)
 
     def __post_init__(self):
         for role in fields(self):

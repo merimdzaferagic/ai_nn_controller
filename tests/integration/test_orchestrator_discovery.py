@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from orchestrator_lab import FakeModel, Lab, lab_settings, until  # noqa: E402
+from orchestrator_lab import FakeModel, Lab, lab_settings, observed, until  # noqa: E402
 
 from agentic_orchestrator.config import resolve  # noqa: E402
 from agentic_orchestrator.config.reader import read  # noqa: E402
@@ -39,6 +39,7 @@ def reviewed(tmp_path, *, lab=None, metrics=(GAIN,), check=None, answer=None, ot
             parts = Experiment(resolve.settings(doc)).build()
 
             async def until_seen():
+                await observed(parts, found, *others)
                 activate(parts)
                 await until(lambda: results(parts))
                 if check:

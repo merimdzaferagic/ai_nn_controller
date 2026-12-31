@@ -27,7 +27,7 @@ _NEEDS = {name: ("reasoner",) for name in (
 _NEEDS |= {"learning": ("evaluation",)}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
-_READY = {"memory": (), "planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
+_READY = {"memory": (), "twin": ("llm", "deterministic", "manual"), "planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
           "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
@@ -101,6 +101,8 @@ class Experiment:
             for need in _NEEDS.get(stage, ()):
                 if need not in on:
                     raise Invalid(f"stages.{stage}.enabled", f"needs stages.{need}")
+        if self._stages.twin.enabled:
+            self._check_twin()
         for stage in on:
             for given, what in ((self._controllers, "at least one enabled controller"),
                                 (settings.operators, "at least one operator")):
@@ -164,6 +166,27 @@ class Experiment:
                 if not {item.metric for item in getattr(entry, name)} <= known:
                     raise Invalid(f"{where}.{name}", "names a metric that no controller describes")
 
+    def _check_twin(self):
+        chosen = self._stages.twin
+        if not self._stages.planning.enabled:
+            raise Invalid("stages.twin.enabled", "needs stages.planning")
+        if not chosen.twins:
+            raise Invalid("stages.twin.twins", "needs at least one twin")
+        for at, one in enumerate(chosen.twins):
+            where = f"stages.twin.twins[{at}]"
+            if one.adapter not in ("mock", "socket", *self._extensions.twin):
+                raise Invalid(f"{where}.adapter", "no such adapter")
+            if (one.socket is not None) is not (one.adapter == "socket"):
+                raise Invalid(f"{where}.socket", "needed for adapter: socket, and only for it")
+            from ..twin_adapter.simulation import read_profile
+            try:
+                profile = read_profile(one.profile.value)
+            except ValueError:
+                raise Invalid(f"{where}.profile", "is not a complete profile of a twin") from None
+            given = one.from_suggestion.value
+            if not given or not given.keys() <= profile.inputs.keys() or not all(type(v) is str for v in given.values()):
+                raise Invalid(f"{where}.from_suggestion", "must map at least one input of the profile to an input of the operation")
+
     def _check_intent(self):
         intent = self._stages.intent
         if intent.activation == "automatic":
@@ -197,18 +220,21 @@ class Experiment:
         memory = ("memory",) if stages.memory.enabled else ()
         if memory:
             parts.append(Part("memory", self._memory))
+        twin = ("predictions",) if stages.twin.enabled else ()
+        if twin:
+            parts.append(Part("predictions", self._predictions, ("goals",)))
         if settings.operators:
             asks = ("models",) if self._uses_model("intent") else ()
             parts.append(Part("operators", self._intake, ("goals", "context", *asks, *manual, *memory), listen=lambda intake: intake.listen()))
         if stages.reasoner.enabled:
-            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory)
+            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory, *twin)
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
                               run=lambda reasoner: reasoner.run()))
         if stages.assurance.enabled:
             parts.append(Part("assurance", self._assurance))
         if stages.reasoner.enabled:
             more = tuple(name for name in ("assurance",) if getattr(stages, name).enabled)
-            asks = (*(models if self._uses_model("planning") else ()), *memory)
+            asks = (*(models if self._uses_model("planning") or self._uses_model("twin") else ()), *memory, *twin)
             if settings.persistence.journal:
                 parts.append(Part("journal", self._journal))
                 more += ("journal",)
@@ -381,14 +407,17 @@ class Experiment:
                 router.stage(name, getattr(self._stages, name).model)
         return router
 
-    def _reasoning(self, goals, models, tools, memory):
+    def _reasoning(self, goals, models, tools, memory, predictions):
         """Return the reasoning options and a function that adds the model to the known providers."""
         chosen = self._stages.reasoner
         if chosen.mode != "llm":
             return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
+        from ..reasoning.providers.router import MEMORY, SIMULATIONS
         found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
         if memory and found.goal_text:
-            found.client.remember(lambda request: memory.tell(goals.inspect(request.view.goal).goal))
+            found.client.remember("memory", MEMORY, lambda request: memory.tell(goals.inspect(request.view.goal).goal))
+        if predictions:
+            found.client.remember("simulations", SIMULATIONS, lambda request: predictions.tell(request.view.goal))
         provider, timeout, allowance = found.client, found.model.timeout, asdict(found.allowance)
         if tools is not None:
             from ..reasoning.providers.tool_provider import ToolProvider
@@ -417,12 +446,12 @@ class Experiment:
             return places.get(now.goal.resource_id) if stands else None
         return subject
 
-    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None):
+    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None, predictions=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
-        reasoning, providers = self._reasoning(goals, models, tools, memory)
+        reasoning, providers = self._reasoning(goals, models, tools, memory, predictions)
         kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
@@ -447,23 +476,55 @@ class Experiment:
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, operators, reasoner, models, memory, wake):
+    def _cycle(self, goals, context, operators, reasoner, models, memory, predictions, wake):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
-        review, stages = self._settings.review, []
-        if self._stages.planning.enabled:
-            stages.append(self._planning(goals, context, operators, models, wake))
+        review, stages, more = self._settings.review, [], {}
         units = {m.label: m.unit for c in self._controllers for m in c.metrics}
+        if self._stages.planning.enabled:
+            desk = self._candidates(goals, context)
+            stages.append(self._planning(desk, operators, models, wake))
+            more["withdraw"] = desk.withdraw
+        if predictions:
+            stages.append(self._twin(desk, predictions, units, operators, models, wake))
+            more["simulated"] = predictions.about
         return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
                      mode=self._stages.reasoner.mode, answer=reasoner.answer,
-                     recall=memory.tell if memory else lambda goal: [])
+                     recall=memory.tell if memory else lambda goal: [], **more)
 
-    def _planning(self, goals, context, operators, models, wake):
+    def _candidates(self, goals, context):
         from ..reasoning.candidates import CandidateDesk
+        places = {resource: (controller, node) for controller, node, resource in self._nodes()}
+        return CandidateDesk(goals, context, self._stages.planning.operations, places, clock=self._clock)
+
+    def _predictions(self, goals):
+        from ..twin_adapter.evaluation import Predictions
+        return Predictions(goals, clock=self._clock)
+
+    def _twin(self, desk, predictions, units, operators, models, wake):
+        from ..twin_adapter.evaluation import (CandidateSimulation, Evaluator, ManualTwinStage, ModelComparison,
+                                               PlainComparison, TwinDesk, TwinStage)
+        from ..twin_adapter.simulation import TWINS, read_profile
+        chosen, twins = self._stages.twin, []
+        for one in chosen.twins:
+            profile = read_profile(one.profile.value)
+            reach = (self._extensions.twin[one.adapter](one) if one.adapter in self._extensions.twin
+                     else TWINS[one.adapter](profile, **({"path": one.socket} if one.socket else {})))
+            twins.append(CandidateSimulation(profile, reach, from_suggestion=one.from_suggestion.value, operations=one.operations))
+        evaluator = Evaluator(twins, desk, units, timeout=chosen.timeout, clock=self._clock)
+        if chosen.mode == "manual":
+            stage = ManualTwinStage(evaluator, predictions, needed=chosen.needed)
+        else:
+            way = ModelComparison(models.stage("twin", chosen.model)) if chosen.mode == "llm" else PlainComparison()
+            stage = TwinStage(evaluator, predictions, way, needed=chosen.needed)
+        asked = TwinDesk(evaluator, predictions, stage, desk.hand_in, wake)
+        for action in ("simulations", *(("simulate", "compare") if chosen.mode == "manual" else ())):
+            operators.offer(action, getattr(asked, action))
+        return stage
+
+    def _planning(self, desk, operators, models, wake):
         from ..reasoning.planning import ManualPlanning, ModelPlanning, Planning, RulePlanning, Suggestions
         chosen = self._stages.planning
-        places = {resource: (controller, node) for controller, node, resource in self._nodes()}
-        desk = CandidateDesk(goals, context, chosen.operations, places, clock=self._clock)
         strategy = (ModelPlanning(models.stage("planning", chosen.model)) if chosen.mode == "llm"
                     else {"deterministic": RulePlanning, "manual": ManualPlanning}[chosen.mode]())
         asked = Suggestions(desk, wake)
@@ -471,7 +532,7 @@ class Experiment:
         operators.offer("suggestions", asked.suggestions)
         return Planning(desk, strategy)
 
-    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, journal=None):
+    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, predictions=None, journal=None):
         from ..context.inventory import LISTED
         from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
@@ -492,7 +553,7 @@ class Experiment:
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
-            cycle=self._cycle(goals, context, operators, reasoner, models, memory, wake), journal=journal,
+            cycle=self._cycle(goals, context, operators, reasoner, models, memory, predictions, wake), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

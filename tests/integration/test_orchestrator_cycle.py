@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from orchestrator_lab import FakeModel, Lab, advice, lab_settings, loaded, until  # noqa: E402
+from orchestrator_lab import FakeModel, Lab, advice, lab_settings, loaded, observed, until  # noqa: E402
 
 from agentic_orchestrator.config import resolve  # noqa: E402
 from agentic_orchestrator.goal_lifecycle.conditions import conditions, met  # noqa: E402
@@ -52,7 +52,7 @@ def session(tmp_path, check, *, stages=None, answer=None, lab=None, text="Raise 
 
             async def ready():
                 if goal:
-                    await until(lambda: parts["context"].snapshot(True))
+                    await observed(parts, found)
                     for raw in (request("draft", text=text, constraints=list(limits)), request("activate")):
                         assert parts["operators"].handle(raw)[0]["ok"]
                 await check(parts, found, model)
@@ -71,6 +71,11 @@ def suggested(parts):
 
 def stages(cycle):
     return [(s["stage"], s["status"]) for s in cycle["stages"]]
+
+
+def planned(parts):
+    """Return the cycles in which planning did run. Before the first reading, the judgement can be only to observe."""
+    return [c for c in cycles(parts) if any(s["stage"] == "planning" and s["status"] != "skipped" for s in c["stages"])]
 
 
 # Which stages run
@@ -155,8 +160,8 @@ def test_an_unusable_choice_of_a_model_is_no_suggestion(tmp_path, said, status, 
         return {"operation": "o1", "inputs": [55], "purpose": "More", "uncertainty": 0.3} | said if type(said) is dict else said
 
     async def check(parts, lab, model):
-        await until(lambda: any(len(c["stages"]) > 1 for c in cycles(parts)))
-        row = next(c["stages"][1] for c in cycles(parts) if len(c["stages"]) > 1)
+        await until(lambda: planned(parts))
+        row = planned(parts)[0]["stages"][1]
         assert (row["stage"], row["status"], row.get("reason")) == ("planning", status, reason) and suggested(parts) is None and not lab.calls
     session(tmp_path, check, answer=planner(plan), stages={"planning": {"enabled": True, "operations": [TUNE]}})
 
@@ -189,7 +194,8 @@ def test_an_operator_suggests_and_asks_for_a_review(tmp_path):
     async def check(parts, lab, model):
         answer = parts["operators"].answer
         await until(lambda: cycles(parts))
-        assert ("planning", "nothing") in stages(cycles(parts)[0])
+        await until(lambda: planned(parts))
+        assert ("planning", "nothing") in stages(planned(parts)[0])
         choice = {"goal": "g1", "app": "Demo", "operation": "tune_once", "values": {"gain": 20}}
         for change, error in (({"values": {"gain": 5}}, "outside-limits"), ({"operation": "set_gain"}, "unlisted"), ({"values": {}}, "other-inputs"),
                               ({"goal": "g9"}, "not-found"), ({"values": 5}, "invalid"), ({"more": 1}, "invalid")):
@@ -268,8 +274,8 @@ def test_a_goal_that_ends_during_a_stage_gets_no_suggestion(tmp_path):
     async def check(parts, lab, model):
         await reached.wait()
         assert parts["operators"].handle(request("cancel", revision=2))[0]["ok"]
-        await until(lambda: any(len(c["stages"]) > 1 for c in cycles(parts)))
-        row = next(c for c in cycles(parts) if len(c["stages"]) > 1)
+        await until(lambda: planned(parts))
+        row = planned(parts)[0]
         assert row["stages"][-1]["status"] == "stopped" and row["stages"][-1]["reason"] == "goal" and suggested(parts) is None
     session(tmp_path, check, answer=planner(lambda data: slowly()), stages={"planning": {"enabled": True, "operations": [TUNE]}})
 

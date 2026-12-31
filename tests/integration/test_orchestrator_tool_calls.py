@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from orchestrator_lab import FakeModel, Lab, McpLab, advice, answers, call, calls, lab_settings, offered, until  # noqa: E402
+from orchestrator_lab import FakeModel, Lab, McpLab, advice, answers, call, calls, lab_settings, offered, observed, until  # noqa: E402
 
 from agentic_orchestrator.config import resolve  # noqa: E402
 from agentic_orchestrator.runtime.experiment import Experiment  # noqa: E402
@@ -39,6 +39,7 @@ def session(tmp_path, answer=reader, check=None, *, lab=None, tools=None, reason
             parts = Experiment(resolve.settings(doc), log=log).build()
 
             async def ended():
+                await observed(parts, found)
                 activate(parts)
                 await until(lambda: results(parts, reason))
                 if check:

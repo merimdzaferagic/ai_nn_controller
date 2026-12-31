@@ -40,6 +40,10 @@ class Stage(ABC):
     @abstractmethod
     async def run(self, turn) -> Outcome: ...
 
+    def passes(self, outcome):
+        """Say whether a suggestion may go on to the next stage after this outcome."""
+        return True
+
 
 @dataclass(slots=True)
 class Turn:
@@ -51,7 +55,8 @@ class Turn:
     answer: object = None    # the ContextResponse, if there is one
     candidate: object = None
     earlier: list = field(default_factory=list)    # what is known about earlier choices, for a model
-    notes: dict = field(default_factory=dict)
+    simulated: tuple = ()    # Predictions about earlier suggestions for this goal
+    withheld: tuple | None = None    # (stage, id of the suggestion that it did not let through)
 
     @property
     def goal(self):
@@ -76,7 +81,13 @@ class Turn:
             found["goal"] = {"objective": self.goal.objective, "constraints": list(self.goal.constraints)}
             if self.earlier:
                 found["earlier"] = list(self.earlier)
+        if self.simulated:
+            found["simulations"] = [s.tell(now) for s in self.simulated if s.verdict]
         return found
+
+    def contradicted(self, what):
+        """Say whether a simulation that still counts spoke against exactly this."""
+        return any(s.verdict == "contradicts" and s.candidate.what == what for s in self.simulated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,9 +114,10 @@ class Result:
 class Cycle:
     """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
 
-    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: []):
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), withdraw=lambda candidate: None):
         self._book, self.stages, self._ending = book, tuple(stages), ending
         self._mode, self._answer, self._recall = mode, answer, recall
+        self._simulated, self._withdraw = simulated, withdraw
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
@@ -116,12 +128,18 @@ class Cycle:
         """Return what came of all stages for one judgement."""
         view = self._stands(review)
         done = [("reasoning", self._mode, Outcome(decision))]
-        turn = Turn(review, view, decision, self._answer(review), earlier=self._recall(view.goal) if view and self.stages else [])
+        turn = Turn(review, view, decision, self._answer(review))
+        if view and self.stages:
+            turn.earlier, turn.simulated = self._recall(view.goal), self._simulated(review.goal)
         for stage in self.stages if view else ():
             outcome = await self._one(stage, turn)
             if self._stands(review) is None:    # what was found is about something that is over
                 outcome, turn.candidate = Outcome("stopped", "goal"), None
             done.append((stage.name, stage.mode, outcome))
+            if turn.candidate and not stage.passes(outcome):
+                if outcome.status != "waiting":    # a person can still look at one that waits
+                    self._withdraw(turn.candidate)
+                turn.withheld, turn.candidate = (stage.name, turn.candidate.id), None
             if outcome.status == "stopped":
                 break
         ending = self._ends(turn) if view and self._stands(review) else None
@@ -142,6 +160,8 @@ class Cycle:
         doc = {"stages": [{"stage": name, "mode": mode, **outcome.document(private=private)} for name, mode, outcome in done]}
         if turn.candidate:
             doc["candidate"] = turn.candidate.document() if private else turn.candidate.id
+        if turn.withheld:
+            doc["withheld"] = dict(zip(("stage", "candidate"), turn.withheld))
         return doc | {"execution": "none", "next": ending or "review"}
 
     # The end

@@ -324,15 +324,27 @@ class Planning:
 
 
 @dataclass(frozen=True, slots=True)
+class TwinModel:
+    """One separate simulation. from_suggestion maps its inputs to those of the operation. Its other inputs are metrics."""
+
+    name: str = option(name)
+    adapter: str = option(_NAME, "mock")    # mock, socket, or one that trusted code has added
+    socket: str | None = option(optional(path), None)
+    operations: tuple[str, ...] = option(items(_NAME, unique="", most=64), ())    # App_operation. empty: all
+    from_suggestion: Data = option(data(dict), Data())
+    profile: Data = option(data(dict), Data())    # what it models, until when, how well, and its reference cases
+
+
+@dataclass(frozen=True, slots=True)
 class Twin:
     """Asks a separate, isolated simulation about a suggestion."""
 
     enabled: bool = option(flag, False)
     mode: str = option(one_of(*MODES), "deterministic")
     model: str = option(name, "default")
-    adapter: str = option(one_of("simulation", "socket"), "simulation")
-    socket: str | None = option(optional(path), None)
-    options: Data = option(data(dict), Data())
+    timeout: float = option(number(0.05, 60), 5)
+    needed: bool = option(flag, False)    # only a supported suggestion goes further
+    twins: tuple[TwinModel, ...] = option(items(part(TwinModel), unique="name", most=16), ())
 
 
 @dataclass(frozen=True, slots=True)

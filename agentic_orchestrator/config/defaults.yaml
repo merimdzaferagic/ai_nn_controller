@@ -123,9 +123,15 @@ stages:
     enabled: false
     mode: deterministic
     model: default
-    adapter: simulation # or socket, a separate container
-    socket: null
-    options: {}
+    timeout: 5          # seconds
+    needed: false       # true: only a supported suggestion goes further
+    twins: []
+    # - name: toy
+    #   adapter: socket # a separate container, or mock, which knows only its reference cases
+    #   socket: /run/twin/twin.sock
+    #   operations: [Demo_tune_once]     # empty: all
+    #   from_suggestion: {set: gain}     # input of the twin: input of the operation
+    #   profile: {}     # what it models, how well and until when, with reference cases
   assurance:            # an independent second opinion. Off never means approved
     enabled: false
     mode: deterministic

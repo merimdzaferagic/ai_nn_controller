@@ -179,6 +179,12 @@ async def until(condition, seconds=8):
     return found
 
 
+async def observed(parts, *labs):
+    """Wait until the first values have been read, so that the first review can know them."""
+    if any(source.startswith("readings-") for source in parts["evidence"].sources):
+        await until(lambda: all(lab.sent >= 2 for lab in labs))
+
+
 def loaded(package="agentic_orchestrator."):
     return {name for name in sys.modules if name.startswith(package)}
 

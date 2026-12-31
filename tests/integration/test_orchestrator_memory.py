@@ -64,10 +64,12 @@ def test_the_current_context_can_be_seen_and_its_history_is_optional(tmp_path):
         assert "41.0" not in json.dumps(found)    # measured values are not part of it
         lab.apps = {"Demo": (3, 8), "Late": (3,)}
         await until(lambda: any(a.name == "Late" for a in parts["context"].snapshot(True).applications))
-        history = (await until_answer(answer, lambda f: len(f["history"]) == 2))["history"]
-        assert history[1]["changes"]["added"] > 0 and history[0]["first_seen"] < history[1]["first_seen"]
-        late, _ = await answer(asked("context", since=history[1]["first_seen"]))
-        assert [h["digest"] for h in late["history"]] == [history[1]["digest"]]
+        history = (await until_answer(answer, lambda f: any(h["changes"].get("added") for h in f["history"])))["history"]
+        new = next(h for h in history if h["changes"].get("added"))
+        assert history[0]["first_seen"] < new["first_seen"] and history[0]["changes"] == {}
+        late, _ = await answer(asked("context", since=new["first_seen"]))
+        shown = [h["digest"] for h in late["history"]]
+        assert new["digest"] in shown and history[0]["digest"] not in shown
         assert (await answer(asked("context", since="x")))[0] == {"ok": False, "error": "invalid"}
     where = store(tmp_path, "context")
     session(tmp_path, check, stages=LLM, context={"every": 0.2, "wait": 2, "history": 4}, persistence={"context": where})
@@ -118,11 +120,11 @@ def test_a_note_of_the_file_reaches_the_reasoner_as_history(tmp_path):
         return advice(message)
 
     async def check(parts, lab, model):
-        await until(lambda: len(seen) >= 2)
+        await until(lambda: {"judge", "plan"} <= dict(seen).keys())
     session(tmp_path, check, answer=answer, stages={"reasoner": {"enabled": True}, "planning": {"enabled": True, "operations": [TUNE]},
                                                     "memory": {"enabled": True, "notes": [NOTE, {**NOTE, "name": "far", "nodes": [8]}]}})
     rows = dict(seen)
-    assert rows["judge"] == rows["plan"] and [(r["kind"], r["text"], r["origin"], r["version"]) for r in rows["judge"]] == [
+    assert [r["text"] for r in rows["plan"]] == [NOTE["text"]] and [(r["kind"], r["text"], r["origin"], r["version"]) for r in rows["judge"]] == [
         ("note", NOTE["text"], "handbook", 2)]
 
 

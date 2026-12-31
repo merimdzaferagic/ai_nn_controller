@@ -41,6 +41,10 @@ class Offer:
     def limits(self, name):
         return next((limit for limit in self.entry.limits if limit.name == name), None)
 
+    def what(self, values):
+        """Identify this operation with these values, like Candidate.what."""
+        return self.controller, self.name, self.node, json.dumps(values, sort_keys=True)
+
     def describe(self):
         """Return what a model may choose from. A configured limit is part of the range."""
         rows = []
@@ -175,6 +179,10 @@ class CandidateDesk:
         while len(self._open) >= MAX_OPEN:
             del self._open[next(iter(self._open))]
         self._open[key] = candidate
+
+    def withdraw(self, candidate):
+        """Forget a suggestion that a later stage did not let through."""
+        self._open = {key: c for key, c in self._open.items() if c.id != candidate.id}
 
     def open(self):
         """Return (candidate, why it no longer stands or None) for those that are not over."""
