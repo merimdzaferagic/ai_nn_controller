@@ -239,6 +239,9 @@ class TwinStage(Stage):
         candidate = turn.candidate
         if candidate is None:
             return Outcome("skipped")
+        known = next((r for r in self._results.about(candidate.goal) if r.verdict and r.candidate.id == candidate.id), None)
+        if known:    # exactly this one, while it waits for a person
+            return Outcome(known.verdict, None, {"result": known.document()})
         try:
             found, reason = await self._evaluator.ask(candidate, turn.review)
             found, reason = await self._comparison.judge(turn, found, reason)

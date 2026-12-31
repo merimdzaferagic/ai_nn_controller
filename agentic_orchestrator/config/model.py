@@ -348,14 +348,39 @@ class Twin:
 
 
 @dataclass(frozen=True, slots=True)
+class ReviewRule:
+    """What a fixed reviewer admits, if every named metric is within its limits."""
+
+    name: str = option(name)
+    decisions: tuple[str, ...] = option(items(one_of("review", "observe", "draft"), unique=""), ("review", "observe", "draft"))    # draft: a suggestion
+    operations: tuple[str, ...] = option(items(_NAME, unique="", most=64), ())    # App_operation. empty: all
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64), ())
+    limits: tuple[Limit, ...] = option(table(Limit, most=32), ())
+
+
+@dataclass(frozen=True, slots=True)
 class Assurance:
     """An independent second opinion on a decision. Off never means approved."""
 
     enabled: bool = option(flag, False)
     mode: str = option(one_of(*MODES), "deterministic")
     model: str = option(name, "default")
-    socket: str | None = option(optional(path), None)
-    rules: Data = option(data(list), Data("[]"))
+    timeout: float = option(number(0.05, 60), 2)
+    refusal: str = option(one_of("stop", "mark"), "stop")    # what happens to a suggestion that is not admitted
+    socket: str | None = option(optional(path), None)    # deterministic: a reviewer in its own process
+    rules: tuple[ReviewRule, ...] = option(items(part(ReviewRule), unique="name", most=64), ())    # deterministic: a reviewer in this one
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    """When a suggestion may be put to a person. The first one that names the operation and node decides."""
+
+    name: str = option(name)
+    operations: tuple[str, ...] = option(items(_NAME, unique="", most=64), ())
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64), ())
+    needs: tuple[str, ...] = option(items(one_of("twin", "assurance"), unique=""), ())    # must have spoken for it
+    uncertainty: float | None = option(optional(number(0, 1)), None)    # the most that the planner may state
+    per_hour: int | None = option(optional(count(1, 1000)), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,7 +389,7 @@ class Governance:
 
     enabled: bool = option(flag, False)
     mode: str = option(one_of("deterministic", "manual"), "manual")
-    policies: Data = option(data(list), Data("[]"))
+    policies: tuple[Policy, ...] = option(items(part(Policy), unique="name", most=64), ())
 
 
 @dataclass(frozen=True, slots=True)

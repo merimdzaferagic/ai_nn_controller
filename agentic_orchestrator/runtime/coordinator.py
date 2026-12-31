@@ -224,6 +224,7 @@ class Coordinator:
                         self._consult(review), self._assure(step, review, advice))
                     if self._cycle:
                         cycle = await self._cycle.run(review, step.intent)
+                        decision = cycle.record or decision
                         if cycle.ending:
                             self._planner.rest(review.goal, review.revision)
                             self._resting[review.goal] = review.revision, cycle.ending

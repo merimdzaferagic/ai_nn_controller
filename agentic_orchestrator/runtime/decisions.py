@@ -16,6 +16,7 @@ import time
 from ..goal_lifecycle.goals import _identifier
 from ..observation.evidence import _number
 from ..observation.metrics import _require, encode, load
+from .cycle import Outcome, Stage
 
 REQUEST = "assurance-request/1"
 VERDICT = "assurance-verdict/1"
@@ -56,20 +57,27 @@ class SocketAssurance(Assurance):
 
 
 class DecisionDesk:
-    """Writes the records of one session. The facts come from the stores, not the planner."""
+    """Writes the records of one session. The facts come from the stores, not the planner.
 
-    def __init__(self, book, collector, assurance, *, clock=time.time, timeout=0.5):
+    A newer sample voids a verdict about the earlier one. If tolerant, the earlier one counts while
+    it is valid and its series still has evidence, so that a slow reviewer can finish.
+    """
+
+    def __init__(self, book, collector, assurance, *, clock=time.time, timeout=0.5, tolerant=False):
         _require(isinstance(assurance, Assurance), "expected assurance")
         _require(_number(timeout) and 0 < timeout <= 60, "invalid timeout")
         self._book, self._collector, self._assurance = book, collector, assurance
         self._clock, self._timeout = clock, timeout
-        self._late = None
+        self._late, self._tolerant = None, tolerant
 
     def status(self):
         return {"busy": self._late is not None}
 
-    async def record(self, review, decision, draft=None):
-        """Return the record as a dictionary. Whatever goes wrong, it is not admitted."""
+    async def record(self, review, decision, draft=None, assurance=None):
+        """Return the record as a dictionary. Whatever goes wrong, it is not admitted.
+
+        assurance takes the place of the usual reviewer for this one record.
+        """
         entry = {"candidate": None, "policy": None, "rule": None, "rules": None,
                  "authorized": False}
 
@@ -91,7 +99,7 @@ class DecisionDesk:
         if self._late:
             return end("abstain", "busy")
         request = {"schema": REQUEST, "candidate": candidate, "facts": facts}
-        task = self._late = asyncio.ensure_future(self._assurance.ask(request))
+        task = self._late = asyncio.ensure_future((assurance or self._assurance).ask(request))
         task.add_done_callback(ended)
         try:
             await asyncio.wait({task}, timeout=self._timeout)
@@ -136,8 +144,16 @@ class DecisionDesk:
                      "priority": goal.priority, "freshness_seconds": goal.freshness_seconds,
                      "policy": goal.policy_version, "created_at": goal.created_at.timestamp(),
                      "expires_at": goal.expires_at.timestamp()}
-        current = (self._collector.current(r.observation_id) for r in review.readings)
+        current = map(self._current, review.readings)
         return {"goal": found, "readings": [json.loads(encode(r)) for r in current if r]}
+
+    def _current(self, reading):
+        found = self._collector.current(reading.observation_id)
+        if found is None and self._tolerant and self._clock() < reading.valid_until and any(
+                getattr(newer, "series", None) == reading.series and self._collector.current(newer.observation_id)
+                for newer in self._collector.shown):
+            return reading
+        return found
 
     def _draft(self, review, decision, draft, goal):
         found = {
@@ -169,6 +185,31 @@ class DecisionDesk:
         except ValueError:
             return False
         return reply["rule"] is not None or reply["verdict"] != "admit"
+
+
+class AssuranceStage(Stage):
+    """Has the suggestion reviewed, or the judgement if nothing was suggested. Only "admit" lets one through.
+
+    about(turn) returns the reviewer for this turn, if it needs to know more than the record.
+    mark says that a suggestion goes on with the refusal written beside it.
+    """
+
+    name = "assurance"
+
+    def __init__(self, desk, mode, *, seconds, mark=False, about=lambda turn: None, details=None):
+        self._desk, self.mode, self.seconds, self._mark = desk, mode, seconds, mark
+        self._about, self._details = about, details or {}
+
+    def passes(self, outcome):
+        return outcome.status == "admit" or self._mark and outcome.status != "waiting"
+
+    async def run(self, turn):
+        return await self._judged(turn, self._about(turn))
+
+    async def _judged(self, turn, reviewer):
+        one = turn.candidate
+        turn.record = record = await self._desk.record(turn.review, turn.decision if one is None else "draft", one, reviewer)
+        return Outcome(record["verdict"], record["reason"], self._details)
 
 
 ASSURANCE = {"socket": SocketAssurance}

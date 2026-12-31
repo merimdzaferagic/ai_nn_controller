@@ -55,6 +55,8 @@ class Turn:
     answer: object = None    # the ContextResponse, if there is one
     candidate: object = None
     earlier: list = field(default_factory=list)    # what is known about earlier choices, for a model
+    record: dict | None = None    # the reviewed decision record, if there is a reviewer
+    said: dict = field(default_factory=dict)    # what each stage has answered so far
     simulated: tuple = ()    # Predictions about earlier suggestions for this goal
     withheld: tuple | None = None    # (stage, id of the suggestion that it did not let through)
 
@@ -109,15 +111,16 @@ class Result:
     document: dict
     line: dict
     ending: str | None
+    record: dict | None = None
 
 
 class Cycle:
     """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
 
-    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), withdraw=lambda candidate: None):
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), desk=None):
         self._book, self.stages, self._ending = book, tuple(stages), ending
         self._mode, self._answer, self._recall = mode, answer, recall
-        self._simulated, self._withdraw = simulated, withdraw
+        self._simulated, self._desk = simulated, desk
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
@@ -136,14 +139,15 @@ class Cycle:
             if self._stands(review) is None:    # what was found is about something that is over
                 outcome, turn.candidate = Outcome("stopped", "goal"), None
             done.append((stage.name, stage.mode, outcome))
+            turn.said[stage.name] = outcome.status
             if turn.candidate and not stage.passes(outcome):
-                if outcome.status != "waiting":    # a person can still look at one that waits
-                    self._withdraw(turn.candidate)
+                # One that waits stays the same, so that a person can answer about exactly this one.
+                (self._desk.hold if outcome.status == "waiting" else self._desk.withdraw)(turn.candidate)
                 turn.withheld, turn.candidate = (stage.name, turn.candidate.id), None
             if outcome.status == "stopped":
                 break
         ending = self._ends(turn) if view and self._stands(review) else None
-        return Result(self._describe(done, turn, ending, private=True), self._describe(done, turn, ending, private=False), ending)
+        return Result(self._describe(done, turn, ending, private=True), self._describe(done, turn, ending, private=False), ending, turn.record)
 
     @staticmethod
     async def _one(stage, turn):
@@ -160,6 +164,7 @@ class Cycle:
         doc = {"stages": [{"stage": name, "mode": mode, **outcome.document(private=private)} for name, mode, outcome in done]}
         if turn.candidate:
             doc["candidate"] = turn.candidate.document() if private else turn.candidate.id
+            doc["reviewed"] = {name: turn.said.get(name, "off") for name in ("assurance", "governance")}
         if turn.withheld:
             doc["withheld"] = dict(zip(("stage", "candidate"), turn.withheld))
         return doc | {"execution": "none", "next": ending or "review"}

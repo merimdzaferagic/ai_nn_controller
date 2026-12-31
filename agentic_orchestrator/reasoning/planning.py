@@ -114,6 +114,9 @@ class Planning(Stage):
             return self._found(turn, given) if reason is None else Outcome("refused", reason)
         if turn.decision != "review":
             return Outcome("skipped")
+        held = self._desk.held(turn.goal.record_id)
+        if held is not None:
+            return self._found(turn, held)
         offers = self._desk.offers(turn.goal.resource_id)
         if not offers:
             return Outcome("nothing", "not-offered")

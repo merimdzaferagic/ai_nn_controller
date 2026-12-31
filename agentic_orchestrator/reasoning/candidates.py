@@ -124,7 +124,8 @@ class CandidateDesk:
 
     def __init__(self, book, context, entries, places, *, clock):
         self._book, self._context, self._entries = book, context, tuple(entries)
-        self._places, self._clock, self._open, self._waiting = places, clock, {}, {}
+        self._places, self._clock = places, clock
+        self._open, self._waiting, self._held = {}, {}, {}
 
     def offers(self, resource):
         """Return the listed operations that fit this node now, in the order of the list."""
@@ -182,6 +183,7 @@ class CandidateDesk:
 
     def withdraw(self, candidate):
         """Forget a suggestion that a later stage did not let through."""
+        self._held = {goal: c for goal, c in self._held.items() if c.id != candidate.id}
         self._open = {key: c for key, c in self._open.items() if c.id != candidate.id}
 
     def open(self):
@@ -208,6 +210,21 @@ class CandidateDesk:
             return str(no)
         return None
 
+    def hold(self, candidate):
+        """Suggest exactly this again until a person has answered, or until it no longer stands."""
+        self._held.pop(candidate.goal, None)
+        while len(self._held) >= MAX_OPEN:
+            del self._held[next(iter(self._held))]
+        self._held[candidate.goal] = candidate
+
+    def held(self, goal):
+        """Return the suggestion that waits for a person, if it still stands."""
+        found = self._held.get(goal)
+        if found is not None and self.objection(found):
+            del self._held[goal]
+            return None
+        return found
+
     # What an operator or a file brings waits for the next review of its goal
 
     def hand_in(self, candidate):
@@ -219,4 +236,7 @@ class CandidateDesk:
         return goal in self._waiting
 
     def take(self, goal):
+        """Return what was handed in. It goes before one that waits."""
+        if goal in self._waiting:
+            self._held.pop(goal, None)
         return self._waiting.pop(goal, None)

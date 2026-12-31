@@ -27,8 +27,9 @@ _NEEDS = {name: ("reasoner",) for name in (
 _NEEDS |= {"learning": ("evaluation",)}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
+_WORDS = {"approve": "approved", "reject": "rejected"}
 _READY = {"memory": (), "twin": ("llm", "deterministic", "manual"), "planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
-          "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
+          "reasoner": ("deterministic", "llm"), "assurance": ("llm", "deterministic", "manual"), "governance": ("deterministic", "manual")}
 
 
 class Experiment:
@@ -55,7 +56,7 @@ class Experiment:
         self._operators()
         if "models" in self.names:
             self._models()
-        if self._stages.assurance.enabled:
+        if self._stages.assurance.socket and self._stages.assurance.enabled:
             self._assurance()
 
     def plan(self):
@@ -103,6 +104,10 @@ class Experiment:
                     raise Invalid(f"stages.{stage}.enabled", f"needs stages.{need}")
         if self._stages.twin.enabled:
             self._check_twin()
+        if self._stages.assurance.enabled:
+            self._check_assurance()
+        if self._stages.governance.enabled:
+            self._check_governance()
         for stage in on:
             for given, what in ((self._controllers, "at least one enabled controller"),
                                 (settings.operators, "at least one operator")):
@@ -187,6 +192,28 @@ class Experiment:
             if not given or not given.keys() <= profile.inputs.keys() or not all(type(v) is str for v in given.values()):
                 raise Invalid(f"{where}.from_suggestion", "must map at least one input of the profile to an input of the operation")
 
+    def _check_assurance(self):
+        chosen = self._stages.assurance
+        if chosen.mode != "deterministic":
+            for name in ("socket", "rules"):
+                if getattr(chosen, name):
+                    raise Invalid(f"stages.assurance.{name}", "is only for mode: deterministic")
+        elif bool(chosen.socket) is bool(chosen.rules):
+            raise Invalid("stages.assurance.rules", "mode: deterministic needs either rules or a socket")
+        if chosen.mode == "manual" and not self._stages.planning.enabled:
+            raise Invalid("stages.assurance.mode", "manual needs stages.planning, because a person reviews suggestions")
+        known = {m.label for c in self._controllers for m in c.metrics}
+        for at, rule in enumerate(chosen.rules):
+            if not {limit.name for limit in rule.limits} <= known:
+                raise Invalid(f"stages.assurance.rules[{at}].limits", "names a metric that no controller describes")
+
+    def _check_governance(self):
+        chosen = self._stages.governance
+        if not self._stages.planning.enabled:
+            raise Invalid("stages.governance.enabled", "needs stages.planning")
+        if chosen.mode == "manual" and chosen.policies:
+            raise Invalid("stages.governance.policies", "is only for mode: deterministic")
+
     def _check_intent(self):
         intent = self._stages.intent
         if intent.activation == "automatic":
@@ -230,10 +257,11 @@ class Experiment:
             own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory, *twin)
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
                               run=lambda reasoner: reasoner.run()))
-        if stages.assurance.enabled:
-            parts.append(Part("assurance", self._assurance))
+        reviewer = ("assurance",) if stages.assurance.enabled and stages.assurance.mode != "manual" else ()
+        if reviewer:
+            parts.append(Part("assurance", self._assurance, models if self._uses_model("assurance") else ()))
         if stages.reasoner.enabled:
-            more = tuple(name for name in ("assurance",) if getattr(stages, name).enabled)
+            more = reviewer
             asks = (*(models if self._uses_model("planning") or self._uses_model("twin") else ()), *memory, *twin)
             if settings.persistence.journal:
                 parts.append(Part("journal", self._journal))
@@ -464,33 +492,72 @@ class Experiment:
             limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers} | ({"records": tools.taken} if tools else {}),
             clock=self._clock)
 
-    def _assurance(self):
-        from .decisions import SocketAssurance
-        path = self._stages.assurance.socket
-        if path is None:
-            raise Invalid("stages.assurance.socket", "this setting is needed")
-        return SocketAssurance(path)
+    def _assurance(self, models=None):
+        """Return whoever reviews: another process, or a reviewer in this one."""
+        chosen = self._stages.assurance
+        if chosen.socket:
+            from .decisions import SocketAssurance
+            return SocketAssurance(chosen.socket)
+        from .reviewers import ModelReviewer, RuleReviewer
+        if chosen.mode == "deterministic":
+            return RuleReviewer(chosen.rules)
+        model = models.stage("assurance", chosen.model)
+        judged = {getattr(self._stages, name).model for name in ("reasoner", "planning") if self._uses_model(name)}
+        same = {(m.endpoint, m.model) for m in map(self._settings.model, judged)}
+        return ModelReviewer(model, same_model=(model.model.endpoint, model.model.model) in same)
+
+    def _review_stage(self, goals, evidence, reviewer, signed):
+        """Return the stage that has a decision record reviewed. The facts come from the stores."""
+        from .decisions import AssuranceStage, DecisionDesk
+        chosen = self._stages.assurance
+        seconds = max(chosen.timeout, self._settings.model(chosen.model).timeout + 1) if self._uses_model("assurance") else chosen.timeout
+        options = {"seconds": seconds + 1, "mark": chosen.refusal == "mark"}
+        if chosen.socket:
+            return AssuranceStage(DecisionDesk(goals, evidence, reviewer, clock=self._clock, timeout=seconds, tolerant=True), chosen.mode, **options)
+        from .reviewers import About, ManualAssuranceStage, Nobody
+        desk = DecisionDesk(goals, evidence, Nobody(), clock=self._clock, timeout=seconds, tolerant=True)
+        if chosen.mode == "manual":
+            return ManualAssuranceStage(desk, signed("verdict", words=("admit", "deny", "abstain")), **options)
+        return AssuranceStage(desk, chosen.mode, about=lambda turn: About(reviewer, turn), details=reviewer.details, **options)
+
+    def _governance(self, signed):
+        from .governance import ManualGovernance, PolicyGovernance
+        chosen = self._stages.governance
+        if chosen.mode == "deterministic":
+            return PolicyGovernance(chosen.policies, clock=self._clock)
+        return ManualGovernance(signed("approve", "reject"))
 
     def _wanted(self, listed, need):
         """Return what a goal at each node looks at: the listing, and every described metric."""
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, operators, reasoner, models, memory, predictions, wake):
+    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, wake):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
-        review, stages, more = self._settings.review, [], {}
+        review, stages, more, desk = self._settings.review, [], {}, None
         units = {m.label: m.unit for c in self._controllers for m in c.metrics}
         if self._stages.planning.enabled:
             desk = self._candidates(goals, context)
             stages.append(self._planning(desk, operators, models, wake))
-            more["withdraw"] = desk.withdraw
         if predictions:
             stages.append(self._twin(desk, predictions, units, operators, models, wake))
             more["simulated"] = predictions.about
+
+        def signed(*actions, words=()):
+            """Return the answers of operators to suggestions, given with these actions."""
+            from .signatures import Signatures
+            found = Signatures(desk.hand_in, wake)
+            for action in actions:
+                operators.offer(action, found.action(None if words else _WORDS[action], words))
+            return found
+        if self._stages.assurance.enabled:
+            stages.append(self._review_stage(goals, evidence, assurance, signed))
+        if self._stages.governance.enabled:
+            stages.append(self._governance(signed))
         return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
                      mode=self._stages.reasoner.mode, answer=reasoner.answer,
-                     recall=memory.tell if memory else lambda goal: [], **more)
+                     recall=memory.tell if memory else lambda goal: [], desk=desk, **more)
 
     def _candidates(self, goals, context):
         from ..reasoning.candidates import CandidateDesk
@@ -552,8 +619,8 @@ class Experiment:
         operators.offer("review", again)
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
-            policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
-            cycle=self._cycle(goals, context, operators, reasoner, models, memory, predictions, wake), journal=journal,
+            policies=self._policies(), clock=self._clock, log=self._log, observer=reasoner,
+            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, wake), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

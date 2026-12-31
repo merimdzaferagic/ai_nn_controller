@@ -136,12 +136,25 @@ stages:
     enabled: false
     mode: deterministic
     model: default
-    socket: null
-    rules: []
+    timeout: 2          # seconds
+    refusal: stop       # or mark: the suggestion goes on with the refusal written beside it
+    socket: null        # deterministic: a reviewer in its own process
+    rules: []           # deterministic: or a reviewer in this one
+    # - name: low-gain
+    #   decisions: [review, observe, draft]      # draft: a suggestion
+    #   operations: [Demo_tune_once]     # empty: all
+    #   nodes: [3]      # empty: all
+    #   limits: {gain: {low: 0, high: 60}}       # what must be measured
   governance:           # policies for requests to a person
     enabled: false
     mode: manual        # or deterministic
-    policies: []
+    policies: []        # deterministic. The first one that fits decides
+    # - name: tuning
+    #   operations: []  # empty: all
+    #   nodes: []
+    #   needs: [assurance]       # twin or assurance must have spoken for it
+    #   uncertainty: null        # the most that the planner may state
+    #   per_hour: null
   memory:               # earlier results for the next review
     enabled: false
     backend: memory     # or file, which needs persistence.memory
