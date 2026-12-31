@@ -1,0 +1,206 @@
+"""Composes the service from one configuration file.
+
+It chooses the parts, checks that they fit together and hands each one what it needs. The parts
+themselves are the ones that the earlier settings use too. Nothing here can send a command.
+"""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+import time
+
+from ..config.fields import Invalid
+from ..config.secrets import secret
+from .assembly import Assembly, Part
+
+DOMAIN = "experiment"    # what every node in scope belongs to, so a model may be told about it
+MAX_VIEW = 16384
+_TOKEN = re.compile(r"[!-~]{32,256}")
+# A stage works only with these other ones.
+_NEEDS = {name: ("reasoner",) for name in (
+    "tools", "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
+_NEEDS |= {"learning": ("evaluation",)}
+_READY = {"reasoner": ("deterministic",), "assurance": ("deterministic",)}
+
+
+class Experiment:
+    """Plans the parts at once, builds them with build(), and gives a running Assembly."""
+
+    def __init__(self, settings, *, env=None, clock=time.time, log=None):
+        self._settings, self._env, self._clock = settings, env, clock
+        self._log = log or (lambda line: None)
+        self._controllers = tuple(c for c in settings.controllers if c.enabled)
+        self._stages = settings.stages
+        self._check()
+        self._assembly = Assembly(self._parts())
+
+    @property
+    def names(self):
+        """The parts that will be built, in this order."""
+        return self._assembly.names
+
+    def build(self):
+        return self._assembly.build()
+
+    # What fits together
+
+    def _check(self):
+        settings, on = self._settings, self._stages.enabled
+        for stage in on:
+            for need in _NEEDS.get(stage, ()):
+                if need not in on:
+                    raise Invalid(f"stages.{stage}.enabled", f"needs stages.{need}")
+        for stage in on:
+            for given, what in ((self._controllers, "at least one enabled controller"),
+                                (settings.operators, "at least one operator")):
+                if not given:
+                    raise Invalid(f"stages.{stage}.enabled", f"needs {what}")
+            if getattr(self._stages, stage).mode not in _READY.get(stage, ()):
+                raise Invalid(f"stages.{stage}.mode", "this way is not available")
+        if settings.operators and not self._controllers:
+            raise Invalid("operators", "need at least one enabled controller")
+        if self._stages.reasoner.enabled and settings.review.freshness <= settings.context.every:
+            raise Invalid("review.freshness", "must be longer than context.every")
+
+    # The parts
+
+    def _parts(self):
+        settings, stages = self._settings, self._stages
+        parts = [Part("goals", self._goals)]
+        if self._controllers:
+            parts.append(Part("context", self._context, run=lambda context: context.run()))
+        if stages.reasoner.enabled:
+            parts.append(Part("evidence", self._evidence, ("context",)))
+        if settings.operators:
+            parts.append(Part("operators", self._intake, ("goals",), listen=lambda intake: intake.listen()))
+        if stages.reasoner.enabled:
+            parts.append(Part("reasoner", self._reasoner, ("goals", "context", "evidence"),
+                              run=lambda reasoner: reasoner.run()))
+        if stages.assurance.enabled:
+            parts.append(Part("assurance", self._assurance))
+        if stages.reasoner.enabled:
+            more = tuple(name for name in ("assurance",) if getattr(stages, name).enabled)
+            parts.append(Part("loop", self._loop, ("goals", "evidence", "reasoner", *more), run=lambda loop: loop.run()))
+        return parts
+
+    @property
+    def _place(self):
+        return self._settings.environment.type, self._settings.environment.name
+
+    def _nodes(self):
+        """Return (controller, node, resource) for everything in scope."""
+        from ..context.contracts import ref
+        return tuple((c.name, node, ref("node", c.name, node)) for c in self._controllers for node in c.nodes)
+
+    def _now(self):
+        return datetime.fromtimestamp(self._clock(), timezone.utc)
+
+    def _operators(self):
+        from ..goal_lifecycle.operator_intake import Operator
+        scopes = frozenset((self._settings.environment.name, resource) for _, _, resource in self._nodes())
+        found = []
+        for at, one in enumerate(self._settings.operators):
+            digest = one.token_sha256
+            if digest is None:
+                token = secret(f"operators[{at}]", file=one.token_file, variable=one.token_env, env=self._env)
+                if not _TOKEN.fullmatch(token):
+                    raise Invalid(f"operators[{at}]", "a token needs 32 to 256 characters")
+                digest = hashlib.sha256(token.encode()).hexdigest()
+            found.append(Operator(one.name, digest, scopes))
+        if len({o.token_sha256 for o in found}) != len(found):
+            raise Invalid("operators", "two operators have the same token")
+        return tuple(found)
+
+    def _goals(self):
+        from ..goal_lifecycle.goals import GoalBook
+        assigned = {}
+        if self._settings.operators:
+            from ..goal_lifecycle.operator_intake import assignments
+            self._found = self._operators()
+            assigned = assignments(self._found)
+        directory = self._settings.persistence.goals
+        if directory is None:
+            return GoalBook(self._now, assigned)
+        from ..goal_lifecycle.storage import FileStore, PersistentGoalBook
+        return PersistentGoalBook(self._now, assigned, FileStore(directory))
+
+    def _intake(self, goals):
+        from ..goal_lifecycle.operator_intake import OperatorIntake
+        return OperatorIntake(goals, self._found, self._now, log=self._log)
+
+    def _context(self):
+        from ..context.registry import DiscoveryRegistry, controller_discovery
+        from ..context.service import Limits, NetworkContextService
+        limits, (kind, name) = self._settings.context, self._place
+        make = controller_discovery({c.origin for c in self._controllers})
+        sources = DiscoveryRegistry({"controller": make}).configure([{"type": "controller", "options": {
+            "name": c.name, "origin": c.origin, "nodes": list(c.nodes), "environment_type": kind, "environment_id": name,
+            "timeout": min(limits.wait, 10), "lifetime": min(max(60, 3 * limits.every), 3600)}}
+            for c in self._controllers], self._clock)
+        return NetworkContextService(
+            sources, self._meanings(), environment=self._place, clock=self._clock, log=self._log,
+            limits=Limits(attempts=limits.attempts, wait=limits.wait, every=limits.every,
+                          retry=min(2, limits.every), most=max(300, limits.every), remember=limits.freshness))
+
+    def _meanings(self):
+        """State what the configuration says about the nodes, in the form of a reviewed profile."""
+        from ..context.contracts import MAX_VALIDITY
+        from ..context.semantics import SCHEMA, SemanticCatalogue
+        start, documents = int(self._clock()) - 60, []
+        for one in self._controllers:
+            raw = json.dumps({
+                "schema": SCHEMA, "profile": f"scope-{one.name}", "revision": "1.0.0", "controller": one.name,
+                "environment_type": self._place[0], "environment_id": self._place[1],
+                "valid_from": start, "valid_until": start + MAX_VALIDITY,
+                "nodes": [{"node": node, "domain": DOMAIN} for node in one.nodes]})
+            documents.append((raw, hashlib.sha256(raw.encode()).hexdigest()))
+        return SemanticCatalogue.build([{"name": DOMAIN}], documents)
+
+    def _evidence(self, context):
+        from ..context.inventory import InventorySource
+        from ..observation.collector import Collector
+        return Collector(*self._place, tuple(
+            InventorySource(context, c.name, c.nodes, max_age=self._settings.review.freshness, clock=self._clock)
+            for c in self._controllers if c.nodes), self._clock)
+
+    def _policies(self):
+        from ..context.inventory import LISTED
+        from ..reasoning.policies import AtLeast, GoalBudget, HighestPriority, Period, Policies
+        return Policies(AtLeast(count=1, required=(LISTED,)),
+                        Period(every=self._settings.review.interval, tolerant=True), HighestPriority(), GoalBudget())
+
+    def _reasoner(self, goals, context, evidence):
+        from ..context.bindings import ObservationBinder
+        from ..context.builder import ContextBuilder, ViewPolicy
+        from ..context.consultation import Limits
+        from .context_reviews import ContextReviews
+        review, chosen = self._settings.review, self._stages.reasoner
+        size = {"max_bytes": MAX_VIEW, "names": True, "texts": True}
+        parts = {
+            "views": ContextBuilder(ViewPolicy(**size), ViewPolicy(domains=(DOMAIN,), **size)), "correlator": None,
+            "policies": (), "selector": None, "skills": {}, "partial": True, "request": (), "actions": (),
+            "changed": self._policies().trigger.watch().changed,
+            "reasoning": {"provider": {"name": "deterministic"}, "timeout": min(chosen.timeout, review.timeout)}}
+        return ContextReviews(
+            parts, goals, context, ObservationBinder(context, (), None, clock=self._clock), evidence, every=1,
+            limits=Limits(seconds=0.95 * review.timeout), options={"wait": min(2, review.timeout / 4), "providers": None},
+            clock=self._clock)
+
+    def _assurance(self):
+        from .decisions import SocketAssurance
+        path = self._stages.assurance.socket
+        if path is None:
+            raise Invalid("stages.assurance.socket", "this setting is needed")
+        return SocketAssurance(path)
+
+    def _loop(self, goals, evidence, reasoner, assurance=None):
+        from ..context.inventory import LISTED
+        from ..observation.collector import Need
+        from .coordinator import Coordinator, Limits
+        review = self._settings.review
+        return Coordinator(
+            goals, evidence, reasoner, {resource: (Need(LISTED),) for _, _, resource in self._nodes()},
+            policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
+            limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
+                          reviews=self._settings.budgets.reviews))

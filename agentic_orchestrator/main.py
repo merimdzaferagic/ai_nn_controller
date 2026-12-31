@@ -5,7 +5,9 @@ import sys
 
 
 def main():
-    enabled = os.getenv("AGENTIC_ORCHESTRATOR_ENABLED", "false")
+    # A configuration file has its own switch. "false" here turns off either of them.
+    named = "AGENTIC_CONFIG" in os.environ
+    enabled = os.getenv("AGENTIC_ORCHESTRATOR_ENABLED", "true" if named else "false")
     if enabled == "false":
         print("Agentic Orchestrator disabled")
         return 0

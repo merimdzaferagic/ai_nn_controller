@@ -213,8 +213,8 @@ class Change(TriggerPolicy):
 
 
 class _PeriodWatch(Watch):
-    def __init__(self, every):
-        self._every = every
+    def __init__(self, every, tolerant=False):
+        self._every, self._tolerant = every, tolerant
 
     def due(self, readings, since, now):
         return "period" if now - since >= self._every else None
@@ -222,15 +222,23 @@ class _PeriodWatch(Watch):
     def taken(self, readings):
         pass
 
+    def changed(self, before, after):
+        return not self._tolerant or set(map(_meter, before)) != set(map(_meter, after))
+
 
 class Period(TriggerPolicy):
-    """Review again after a fixed time, whatever the readings show."""
+    """Review again after a fixed time, whatever the readings show.
 
-    def __init__(self, *, every, debounce=0.25):
+    A tolerant policy accepts a reply although newer samples of the same series have arrived.
+    """
+
+    def __init__(self, *, every, debounce=0.25, tolerant=False):
         self._every, self.debounce = _seconds(every), _seconds(debounce, MAX_AGE)
+        _require(type(tolerant) is bool, "expected boolean tolerant")
+        self._tolerant = tolerant
 
     def watch(self):
-        return _PeriodWatch(self._every)
+        return _PeriodWatch(self._every, self._tolerant)
 
 
 # Priority and budget

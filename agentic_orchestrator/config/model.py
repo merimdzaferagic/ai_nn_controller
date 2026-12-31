@@ -42,7 +42,7 @@ class Controller:
 
     name: str = option(name)
     origin: str = option(_ADDRESS)
-    nodes: tuple[str, ...] = option(items(node, unique="", most=256))
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64))
     enabled: bool = option(flag, True)
     metrics: Data = option(data(list), Data("[]"))    # what a value means, if a reviewer needs it
 
