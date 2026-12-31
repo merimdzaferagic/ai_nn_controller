@@ -55,6 +55,7 @@ goals:                  # used when an operator does not say it
 #   effort: null        # low, medium or high, if the endpoint accepts it
 #   concurrency: 1
 #   retries: 1
+#   tool_calls: true    # false: the endpoint does not know tools
 #   goal_text: true     # false keeps the words of a goal from this model
 #   timeout: 30         # seconds for one answer. Keep review.timeout longer
 #   input_tokens: 32000 # the most for one answer
@@ -126,6 +127,16 @@ stages:
     mode: llm
     model: default
     operations: []
+    # - app: Demo
+    #   operation: tune_once    # without the name of the app
+    #   purpose: Set the gain once
+    #   controller: null        # any one that has the app
+    #   nodes: []               # empty: all
+    #   limits: {gain: {low: 10, high: 60}}      # or {mode: {choices: [slow, fast]}}
+    #   values: {gain: 50}      # for deterministic, and so is when, with above or below
+    #   when: [{metric: gain, below: 45}]
+    #   expect: [{metric: gain, low: 45, high: 55}]      # what should be measured afterwards
+    #   lifetime: 300           # seconds
   twin:                 # asks an isolated simulation about a suggestion
     enabled: false
     mode: deterministic
@@ -168,6 +179,12 @@ stages:
     entries: 64
     lifetime: 2592000
     notes: []
+    # - name: cooling
+    #   text: The fan of node 3 was replaced.
+    #   origin: site-log
+    #   version: 1              # a higher one takes the place of an earlier one
+    #   nodes: [3]
+    #   expires: null           # or 2030-01-01T00:00:00Z
   skills:               # reviewed guides for the reasoner and the planner
     enabled: false
     mode: llm           # chooses. deterministic takes all that fit, manual waits for an operator

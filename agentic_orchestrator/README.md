@@ -1,5 +1,8 @@
 # In-process advisory goals
 
+To run an experiment from one file, read [EXPERIMENTS.md](EXPERIMENTS.md). This page describes the
+single parts and the earlier environment settings.
+
 The [optional service](../README.md#optional-agentic-orchestrator) starts by default
 with no assignments, listeners or background work. Its health check tests only
 PID 1. The image includes `goals.py` for direct use in Python. The service accepts
@@ -1779,9 +1782,10 @@ anything.
 | Package | Contents | In the service image |
 |---|---|---|
 | `runtime` | `Service`, its configuration and backend selection, `coordinator`, and `context_reviews`, which lets it [ask with the network context](CONTEXT.md#in-the-review-loop) | yes |
+| `config` | the [one experiment file](EXPERIMENTS.md): its settings, defaults, reader and minimal example | yes |
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |
-| `retrieval` | `memory` references and exact lookup | yes |
+| `retrieval` | `memory` references and exact lookup, `experience` for notes and lessons, `outcomes` and `learning` for [what came of a suggestion](EXPERIMENTS.md#outcomes-and-lessons) | yes |
 | `reasoning` | `scheduler`, `policies`, `planner`. `context_contract` and `context_reasoner` [ask with the network context](CONTEXT.md#asking-with-the-context) | yes |
 | `workflows` | `skills`, `dummy_skill` | yes |
 | `twin_adapter` | `twin`, which checks worker replies | yes |
