@@ -1,6 +1,6 @@
 """What happens to a finished judgement: the configured stages, one after another, and then the end or the next look.
 
-    evidence -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution -> next review
+    [correlation, skills] -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution -> next review
 
 The coordinator gathers the evidence and asks for the judgement. This part runs the stages in
 brackets that the configuration names, and no other. A stage that fails leaves its reason and
@@ -58,6 +58,7 @@ class Turn:
     record: dict | None = None    # the reviewed decision record, if there is a reviewer
     said: dict = field(default_factory=dict)    # what each stage has answered so far
     simulated: tuple = ()    # Predictions about earlier suggestions for this goal
+    known: dict = field(default_factory=dict)    # {part before the judgement: what it found}
     withheld: tuple | None = None    # (stage, id of the suggestion that it did not let through)
 
     @property
@@ -117,10 +118,10 @@ class Result:
 class Cycle:
     """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
 
-    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), desk=None):
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: [], simulated=lambda goal: (), before=(), desk=None):
         self._book, self.stages, self._ending = book, tuple(stages), ending
         self._mode, self._answer, self._recall = mode, answer, recall
-        self._simulated, self._desk = simulated, desk
+        self._simulated, self._before, self._desk = simulated, before, desk
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
@@ -130,8 +131,8 @@ class Cycle:
     async def run(self, review, decision):
         """Return what came of all stages for one judgement."""
         view = self._stands(review)
-        done = [("reasoning", self._mode, Outcome(decision))]
         turn = Turn(review, view, decision, self._answer(review))
+        done = [*self._prepared(turn), ("reasoning", self._mode, Outcome(decision))]
         if view and self.stages:
             turn.earlier, turn.simulated = self._recall(view.goal), self._simulated(review.goal)
         for stage in self.stages if view else ():
@@ -148,6 +149,17 @@ class Cycle:
                 break
         ending = self._ends(turn) if view and self._stands(review) else None
         return Result(self._describe(done, turn, ending, private=True), self._describe(done, turn, ending, private=False), ending, turn.record)
+
+    def _prepared(self, turn):
+        """Yield what was found before the judgement. These parts have a name, a key, a mode and found(review)."""
+        for one in self._before if turn.view else ():
+            try:
+                outcome, rows = one.found(turn.review)
+            except Exception:  # noqa: BLE001 - it only informs
+                outcome, rows = Outcome("failed", "error"), []
+            if rows:
+                turn.known[one.key] = rows
+            yield one.name, one.mode, outcome
 
     @staticmethod
     async def _one(stage, turn):

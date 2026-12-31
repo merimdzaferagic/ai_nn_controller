@@ -63,6 +63,7 @@ class _SessionOptions:
     wait: float
     providers: Callable[[ContextRegistry], None] | None
     records: Callable[[], list] = list    # of the tool calls since the last time
+    prepare: Callable | None = None    # awaited with the review before the question
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +199,8 @@ class ContextReviews:
             own = self._own(review)
         if own is None:
             return self._end(review, "no-evidence")
+        if self._options.prepare:
+            await self._options.prepare(own)
         found = await self._consultation(own)
         self._pending = _PendingReview(review, found.reason, found)
         return decision(found)

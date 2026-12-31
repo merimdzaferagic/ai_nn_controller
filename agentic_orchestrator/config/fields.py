@@ -50,7 +50,7 @@ def build(cls, value, where=""):
     for name, item in value.items():
         if name not in known:
             shown = name if type(name) is str and NAME.fullmatch(name) else "?"
-            raise Invalid(join(where, shown), "unknown setting")
+            raise Invalid(join(where, shown), getattr(cls, "ELSEWHERE", {}).get(name, "unknown setting"))
         found[name] = known[name].metadata["check"](item, join(where, name))
     for name, f in known.items():
         if name not in found and f.default is MISSING:

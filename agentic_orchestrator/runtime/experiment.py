@@ -15,21 +15,14 @@ import time
 from ..config.fields import Invalid
 from ..config.secrets import secret
 from .assembly import Assembly, Part
+from .checks import WAIT, Checks, time_to_choose, uses_model
 from .extensions import Extensions
 
 DOMAIN = "experiment"    # what every node in scope belongs to, so a model may be told about it
 MAX_VIEW = 16384
-WAIT = 2    # seconds for a newer network context before a question
+NEVER = 9e14    # a change that no reading can show
 _TOKEN = re.compile(r"[!-~]{32,256}")
-# A stage works only with these other ones.
-_NEEDS = {name: ("reasoner",) for name in (
-    "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
-_NEEDS |= {"learning": ("evaluation",)}
-# With one of these a goal can become part of a decision about an action.
-_MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
 _WORDS = {"approve": "approved", "reject": "rejected"}
-_READY = {"memory": (), "twin": ("llm", "deterministic", "manual"), "planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
-          "reasoner": ("deterministic", "llm"), "assurance": ("llm", "deterministic", "manual"), "governance": ("deterministic", "manual")}
 
 
 class Experiment:
@@ -40,7 +33,7 @@ class Experiment:
         self._log, self._extensions = log or (lambda line: None), extensions
         self._controllers = tuple(c for c in settings.controllers if c.enabled)
         self._stages = settings.stages
-        self._check()
+        Checks(settings, self._controllers, extensions).run()
         self._assembly = Assembly(self._parts())
 
     @property
@@ -88,144 +81,8 @@ class Experiment:
                 found[name]["model"] = stage.model
         return found
 
-    # What fits together
-
-    def _check(self):
-        settings, on = self._settings, self._stages.enabled
-        if self._stages.intent.enabled:
-            self._check_intent()
-        if self._stages.tools.enabled:
-            self._check_tools()
-        if self._stages.planning.enabled:
-            self._check_planning()
-        for stage in on:
-            for need in _NEEDS.get(stage, ()):
-                if need not in on:
-                    raise Invalid(f"stages.{stage}.enabled", f"needs stages.{need}")
-        if self._stages.twin.enabled:
-            self._check_twin()
-        if self._stages.assurance.enabled:
-            self._check_assurance()
-        if self._stages.governance.enabled:
-            self._check_governance()
-        for stage in on:
-            for given, what in ((self._controllers, "at least one enabled controller"),
-                                (settings.operators, "at least one operator")):
-                if not given:
-                    raise Invalid(f"stages.{stage}.enabled", f"needs {what}")
-            mode = getattr(getattr(self._stages, stage), "mode", None)
-            if stage not in _READY or mode is not None and mode not in _READY[stage]:
-                raise Invalid(f"stages.{stage}.{'enabled' if mode is None else 'mode'}", "this way is not available")
-        self._check_stores()
-        if settings.operators and not self._controllers:
-            raise Invalid("operators", "need at least one enabled controller")
-        if self._stages.reasoner.enabled and settings.review.freshness <= settings.context.every:
-            raise Invalid("review.freshness", "must be longer than context.every")
-        if self._uses_model("reasoner"):
-            least = settings.model(self._stages.reasoner.model).timeout + WAIT
-            if settings.review.timeout <= least:
-                raise Invalid("review.timeout", f"must be longer than {least:g}, the time for one answer of the model")
-
-    def _check_tools(self):
-        """An operator can use tools without a reasoner. The other ways are part of its answer."""
-        mode, reasoner = self._stages.tools.mode, self._stages.reasoner
-        if mode == "manual":
-            return
-        if not reasoner.enabled:
-            raise Invalid("stages.tools.enabled", "needs stages.reasoner")
-        if not self._uses_model("reasoner"):
-            raise Invalid("stages.tools.mode", "needs stages.reasoner.mode: llm")
-        if mode == "llm" and not self._settings.model(reasoner.model).tool_calls:
-            raise Invalid("stages.tools.mode", "llm needs a model with tool_calls: true")
-
-    def _check_stores(self):
-        """A directory that nothing would use is a mistake, and so is a missing one."""
-        kept, memory = self._settings.persistence, self._stages.memory
-        if kept.context and not (self._controllers and self._settings.context.history):
-            raise Invalid("persistence.context", "needs a controller and context.history above 0")
-        if kept.journal and not self._stages.reasoner.enabled:
-            raise Invalid("persistence.journal", "needs stages.reasoner")
-        if memory.enabled and memory.backend not in ("memory", "file", *self._extensions.memory):
-            raise Invalid("stages.memory.backend", "no such backend")
-        if bool(kept.memory) is not (memory.enabled and memory.backend == "file"):
-            raise Invalid("persistence.memory", "needed for stages.memory with backend: file, and only for it")
-        nodes = {node for c in self._controllers for node in c.nodes}
-        for at, note in enumerate(memory.notes if memory.enabled else ()):
-            if not set(note.nodes) <= nodes:
-                raise Invalid(f"stages.memory.notes[{at}].nodes", "names a node that is not in scope")
-
-    def _check_planning(self):
-        """Every entry must be about something in scope that is described."""
-        planning = self._stages.planning
-        if not planning.operations:
-            raise Invalid("stages.planning.operations", "needs at least one operation")
-        for at, entry in enumerate(planning.operations):
-            where = f"stages.planning.operations[{at}]"
-            rows = [c for c in self._controllers if entry.controller in (None, c.name)]
-            if not rows:
-                raise Invalid(f"{where}.controller", "no such enabled controller")
-            if not set(entry.nodes) <= {node for c in rows for node in c.nodes}:
-                raise Invalid(f"{where}.nodes", "names a node that is not in scope")
-            known = {m.label for c in rows for m in c.metrics}
-            for name in ("when", "expect"):
-                if not {item.metric for item in getattr(entry, name)} <= known:
-                    raise Invalid(f"{where}.{name}", "names a metric that no controller describes")
-
-    def _check_twin(self):
-        chosen = self._stages.twin
-        if not self._stages.planning.enabled:
-            raise Invalid("stages.twin.enabled", "needs stages.planning")
-        if not chosen.twins:
-            raise Invalid("stages.twin.twins", "needs at least one twin")
-        for at, one in enumerate(chosen.twins):
-            where = f"stages.twin.twins[{at}]"
-            if one.adapter not in ("mock", "socket", *self._extensions.twin):
-                raise Invalid(f"{where}.adapter", "no such adapter")
-            if (one.socket is not None) is not (one.adapter == "socket"):
-                raise Invalid(f"{where}.socket", "needed for adapter: socket, and only for it")
-            from ..twin_adapter.simulation import read_profile
-            try:
-                profile = read_profile(one.profile.value)
-            except ValueError:
-                raise Invalid(f"{where}.profile", "is not a complete profile of a twin") from None
-            given = one.from_suggestion.value
-            if not given or not given.keys() <= profile.inputs.keys() or not all(type(v) is str for v in given.values()):
-                raise Invalid(f"{where}.from_suggestion", "must map at least one input of the profile to an input of the operation")
-
-    def _check_assurance(self):
-        chosen = self._stages.assurance
-        if chosen.mode != "deterministic":
-            for name in ("socket", "rules"):
-                if getattr(chosen, name):
-                    raise Invalid(f"stages.assurance.{name}", "is only for mode: deterministic")
-        elif bool(chosen.socket) is bool(chosen.rules):
-            raise Invalid("stages.assurance.rules", "mode: deterministic needs either rules or a socket")
-        if chosen.mode == "manual" and not self._stages.planning.enabled:
-            raise Invalid("stages.assurance.mode", "manual needs stages.planning, because a person reviews suggestions")
-        known = {m.label for c in self._controllers for m in c.metrics}
-        for at, rule in enumerate(chosen.rules):
-            if not {limit.name for limit in rule.limits} <= known:
-                raise Invalid(f"stages.assurance.rules[{at}].limits", "names a metric that no controller describes")
-
-    def _check_governance(self):
-        chosen = self._stages.governance
-        if not self._stages.planning.enabled:
-            raise Invalid("stages.governance.enabled", "needs stages.planning")
-        if chosen.mode == "manual" and chosen.policies:
-            raise Invalid("stages.governance.policies", "is only for mode: deterministic")
-
-    def _check_intent(self):
-        intent = self._stages.intent
-        if intent.activation == "automatic":
-            for name in _MORE_THAN_WATCHING:
-                if getattr(self._stages, name).enabled:
-                    raise Invalid("stages.intent.activation", f"automatic is only for observation, without stages.{name}")
-        if self._uses_model("intent") and not self._settings.model(intent.model).goal_text:
-            raise Invalid("stages.intent.model", "this model has goal_text: false, so it cannot read a request")
-
     def _uses_model(self, stage):
-        chosen = getattr(self._stages, stage)
-        return chosen.enabled and getattr(chosen, "mode", None) == "llm" and hasattr(chosen, "model")
+        return uses_model(self._stages, stage)
 
     # The parts
 
@@ -247,6 +104,11 @@ class Experiment:
         memory = ("memory",) if stages.memory.enabled else ()
         if memory:
             parts.append(Part("memory", self._memory))
+        before = tuple(name for name in ("skills", "correlation") if getattr(stages, name).enabled)
+        if stages.skills.enabled:
+            parts.append(Part("skills", self._skills, ("goals", *(models if self._uses_model("skills") else ()))))
+        if stages.correlation.enabled:
+            parts.append(Part("correlation", self._correlation, ("goals", "context", "evidence")))
         twin = ("predictions",) if stages.twin.enabled else ()
         if twin:
             parts.append(Part("predictions", self._predictions, ("goals",)))
@@ -254,7 +116,7 @@ class Experiment:
             asks = ("models",) if self._uses_model("intent") else ()
             parts.append(Part("operators", self._intake, ("goals", "context", *asks, *manual, *memory), listen=lambda intake: intake.listen()))
         if stages.reasoner.enabled:
-            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory, *twin)
+            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory, *twin, *before)
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
                               run=lambda reasoner: reasoner.run()))
         reviewer = ("assurance",) if stages.assurance.enabled and stages.assurance.mode != "manual" else ()
@@ -262,7 +124,7 @@ class Experiment:
             parts.append(Part("assurance", self._assurance, models if self._uses_model("assurance") else ()))
         if stages.reasoner.enabled:
             more = reviewer
-            asks = (*(models if self._uses_model("planning") or self._uses_model("twin") else ()), *memory, *twin)
+            asks = (*(models if self._uses_model("planning") or self._uses_model("twin") else ()), *memory, *twin, *before)
             if settings.persistence.journal:
                 parts.append(Part("journal", self._journal))
                 more += ("journal",)
@@ -422,10 +284,21 @@ class Experiment:
         return Collector(*self._place, listed, self._clock)
 
     def _policies(self):
+        """Return when a goal is reviewed, and which one comes first."""
         from ..context.inventory import LISTED
-        from ..reasoning.policies import AtLeast, GoalBudget, HighestPriority, Period, Policies
-        return Policies(AtLeast(count=1, required=(LISTED,)),
-                        Period(every=self._settings.review.interval, tolerant=True), HighestPriority(), GoalBudget())
+        from ..reasoning.policies import MAX_AGE, AtLeast, Change, GoalBudget, HighestPriority, LongestWaiting, OnRequest, Period, Policies, Reserve
+        review = self._settings.review
+        if review.trigger == "period":
+            trigger = Period(every=review.interval, tolerant=True)
+        elif review.trigger == "request":
+            trigger = OnRequest()
+        else:    # a number that is not listed never triggers, and any change of a state does
+            trigger = Change(low=NEVER / 2, high=NEVER, tolerant=True, debounce=min(review.interval, MAX_AGE),
+                                   metrics={c.name: {"low": c.low, "high": c.high} for c in review.changes})
+        return Policies(
+            AtLeast(count=1, required=(LISTED,)), trigger,
+            LongestWaiting() if review.order == "longest-waiting" else HighestPriority(),
+            Reserve(**asdict(review.reserve)) if review.reserve.reviews else GoalBudget())
 
     def _models(self):
         from ..reasoning.providers.router import ModelRouter
@@ -435,17 +308,19 @@ class Experiment:
                 router.stage(name, getattr(self._stages, name).model)
         return router
 
-    def _reasoning(self, goals, models, tools, memory, predictions):
+    def _reasoning(self, goals, models, tools, memory, predictions, skills):
         """Return the reasoning options and a function that adds the model to the known providers."""
         chosen = self._stages.reasoner
         if chosen.mode != "llm":
             return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
-        from ..reasoning.providers.router import MEMORY, SIMULATIONS
+        from ..reasoning.providers.router import GUIDES, MEMORY, SIMULATIONS
         found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
         if memory and found.goal_text:
             found.client.remember("memory", MEMORY, lambda request: memory.tell(goals.inspect(request.view.goal).goal))
         if predictions:
             found.client.remember("simulations", SIMULATIONS, lambda request: predictions.tell(request.view.goal))
+        if skills:
+            found.client.remember("guides", GUIDES, lambda request: skills.tell(request.view.goal))
         provider, timeout, allowance = found.client, found.model.timeout, asdict(found.allowance)
         if tools is not None:
             from ..reasoning.providers.tool_provider import ToolProvider
@@ -474,22 +349,22 @@ class Experiment:
             return places.get(now.goal.resource_id) if stands else None
         return subject
 
-    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None, predictions=None):
+    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None, predictions=None, skills=None, correlation=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
-        reasoning, providers = self._reasoning(goals, models, tools, memory, predictions)
+        reasoning, providers = self._reasoning(goals, models, tools, memory, predictions, skills)
         kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
-            "views": ContextBuilder(ViewPolicy(**size), ViewPolicy(domains=(DOMAIN,), **size)), "correlator": None,
-            "policies": (), "selector": None, "skills": {}, "partial": True, "request": tuple(rule.source_id for rule in readings.rules), "actions": (),
+            "views": ContextBuilder(ViewPolicy(**size), ViewPolicy(domains=(DOMAIN,), **size)), "correlator": correlation and correlation.correlator,
+            "policies": correlation.policies if correlation else (), "selector": None, "skills": {}, "partial": True, "request": tuple(rule.source_id for rule in readings.rules), "actions": (),
             "changed": self._policies().trigger.watch().changed,
             "reasoning": reasoning}
         return ContextReviews(
             parts, goals, context, readings, evidence, every=1,
-            limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers} | ({"records": tools.taken} if tools else {}),
+            limits=Limits(seconds=0.95 * review.timeout), options={"wait": WAIT, "providers": providers, "prepare": skills and skills.prepare} | ({"records": tools.taken} if tools else {}),
             clock=self._clock)
 
     def _assurance(self, models=None):
@@ -532,7 +407,7 @@ class Experiment:
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, wake):
+    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, wake):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
         review, stages, more, desk = self._settings.review, [], {}, None
@@ -557,7 +432,7 @@ class Experiment:
             stages.append(self._governance(signed))
         return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
                      mode=self._stages.reasoner.mode, answer=reasoner.answer,
-                     recall=memory.tell if memory else lambda goal: [], desk=desk, **more)
+                     recall=memory.tell if memory else lambda goal: [], desk=desk, before=before, **more)
 
     def _candidates(self, goals, context):
         from ..reasoning.candidates import CandidateDesk
@@ -599,7 +474,26 @@ class Experiment:
         operators.offer("suggestions", asked.suggestions)
         return Planning(desk, strategy)
 
-    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, predictions=None, journal=None):
+    def _skills(self, goals, models=None):
+        from asyncio import to_thread
+        from ..reasoning.guidance import EverySkill, Guidance, ModelChoice, PersonChoice, TextShelf
+        chosen = self._stages.skills
+        shelf = TextShelf(chosen.skills) if chosen.source == "file" else self._extensions.skills[chosen.source](chosen)
+        choice = (ModelChoice(models.stage("skills", chosen.model)) if chosen.mode == "llm"
+                  else {"deterministic": EverySkill, "manual": PersonChoice}[chosen.mode]())
+        places = {resource: (controller, node) for controller, node, resource in self._nodes()}
+        return Guidance(goals, shelf, chosen.skills, choice, places=places, most=chosen.most,
+                        seconds=max(1, time_to_choose(self._settings)), run=to_thread, clock=self._clock)
+
+    def _correlation(self, goals, context, evidence):
+        from ..context.comparisons import Comparisons
+        from ..context.correlation import Correlator
+        chosen = self._stages.correlation
+        return Comparisons(Correlator.read(chosen.document), tuple(row["name"] for row in chosen.policies.value),
+                           goals, context, evidence, clock=self._clock)
+
+    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, predictions=None, skills=None,
+              correlation=None, journal=None):
         from ..context.inventory import LISTED
         from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
@@ -617,10 +511,15 @@ class Experiment:
             return {"state": "review soon"}
 
         operators.offer("review", again)
+        if skills:
+            operators.offer("skills", skills.listed)
+            if skills.mode == "manual":
+                operators.offer("use", skills.use(wake))
+        before = tuple(one for one in (correlation, skills) if one)
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, observer=reasoner,
-            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, wake), journal=journal,
+            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, wake), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

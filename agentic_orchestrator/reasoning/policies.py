@@ -241,6 +241,20 @@ class Period(TriggerPolicy):
         return _PeriodWatch(self._every, self._tolerant)
 
 
+class _RequestWatch(_PeriodWatch):
+    def due(self, readings, since, now):
+        return None
+
+
+class OnRequest(TriggerPolicy):
+    """Review a new goal once, and again only when somebody asks for it."""
+
+    debounce = 0.25
+
+    def watch(self):
+        return _RequestWatch(None, tolerant=True)
+
+
 # Priority and budget
 
 class HighestPriority(PriorityPolicy):

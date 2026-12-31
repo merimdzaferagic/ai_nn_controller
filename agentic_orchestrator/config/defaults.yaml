@@ -70,7 +70,13 @@ context:                # discovery of nodes, apps, tools and metrics
   keep: 2592000         # seconds
 
 review:                 # one look at one goal
+  trigger: period       # or change (of a reading), or request (only when an operator asks)
   interval: 60          # seconds between two reviews of a goal
+  changes: {}           # for trigger: change, for example gain: {low: 1, high: 5}
+  order: highest-priority       # or longest-waiting: which goal comes first
+  reserve:              # the last reviews of a session for goals of at least this priority
+    reviews: 0
+    priority: 50
   timeout: 45           # seconds for one review
   retry: 5              # seconds before a failed review is tried again
   retries: 3
@@ -161,15 +167,31 @@ stages:
     entries: 64
     lifetime: 2592000
     notes: []
-  skills:               # reviewed skills
+  skills:               # reviewed guides for the reasoner and the planner
     enabled: false
-    mode: deterministic
+    mode: llm           # chooses. deterministic takes all that fit, manual waits for an operator
     model: default
+    source: file        # the texts below, or a name that trusted code has added
+    most: 2             # for one review
     skills: []
+    # - name: low-gain
+    #   version: "1"
+    #   nodes: [3]      # empty: all
+    #   metrics: [gain] # what must have been read
+    #   text: "What to look at when the gain is low."
+    #   digest: null    # SHA-256 of what was reviewed. Needed if the source is no file
   correlation:          # compares measurements of related nodes
     enabled: false
-    units: []
+    units: []           # - {name: mW, dimension: power, factor: 0.001}
     policies: []
+    # - name: both-low
+    #   method: agreement       # or together
+    #   options: {tolerance: 3}
+    #   window: 5       # seconds between the samples
+    #   max_age: 30
+    #   terms:          # the first one is the node of the goal
+    #     - {name: here, metric: gain, unit: dB}
+    #     - {name: there, metric: gain, unit: dB, relation: neighbour}
   evaluation:           # compares a later reading with what was expected
     enabled: false
     mode: deterministic
@@ -178,3 +200,6 @@ stages:
   learning:             # gives earlier evaluations to the next review
     enabled: false
     strategy: lessons
+
+# Not available here: commitments and cooperation between planners (coordination/) and the examples in
+# workflows/ are libraries for local use. Carrying out an operation has settings of its own.

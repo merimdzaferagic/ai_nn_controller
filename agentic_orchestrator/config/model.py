@@ -6,6 +6,8 @@ All optional stages are off. A stage says how its decision is made: "llm" asks a
 
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
+import json
+from typing import ClassVar
 
 from .fields import (count, Data, data, exactly, flag, Invalid, items, matching, name, node, number, one_of,
                      option, optional, part, path, table, text)
@@ -165,10 +167,35 @@ class Context:
 
 
 @dataclass(frozen=True, slots=True)
+class Change:
+    """A metric that is worth a review when it moves by high. It must come back within low before it can be so again."""
+
+    name: str = option(name, key=True)
+    low: float = option(number(0, 1e15))
+    high: float = option(number(0, 1e15))
+
+    def __post_init__(self):
+        if self.low >= self.high:
+            raise Invalid("", "low must be below high")
+
+
+@dataclass(frozen=True, slots=True)
+class Reserve:
+    """The last reviews of a session are kept for goals of at least this priority. 0 keeps none."""
+
+    reviews: int = option(count(0, 1024), 0)
+    priority: int = option(count(0, 100), 50)
+
+
+@dataclass(frozen=True, slots=True)
 class Review:
     """When a goal is looked at again, and how long one look may take."""
 
+    trigger: str = option(one_of("period", "change", "request"), "period")
     interval: float = option(number(1, 86400), 60)
+    changes: tuple[Change, ...] = option(table(Change, most=16), ())
+    order: str = option(one_of("highest-priority", "longest-waiting"), "highest-priority")
+    reserve: Reserve = option(part(Reserve), Reserve())
     timeout: float = option(number(0.1, 60), 45)
     retry: float = option(number(0.05, 3600), 5)
     retries: int = option(count(0, 100), 3)
@@ -176,6 +203,10 @@ class Review:
     achieved: str = option(one_of("stop", "watch"), "stop")    # once every limit of a goal is measurable and holds
     steady: int = option(count(1, 100), 2)    # reviews in a row that must see it
     repeats: int = option(count(0, 1024), 5)    # of the same suggestion while nothing changes. 0: no limit
+
+    def __post_init__(self):
+        if bool(self.changes) is not (self.trigger == "change"):
+            raise Invalid("changes", "needed for trigger: change, and only for it")
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,13 +457,27 @@ class Memory:
 
 
 @dataclass(frozen=True, slots=True)
+class SkillEntry:
+    """One reviewed skill. Its text is here, or it comes from trusted code and has the digest of what was reviewed."""
+
+    name: str = option(name)
+    version: str = option(_NAME)
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64), ())    # empty: every node in scope
+    metrics: tuple[str, ...] = option(items(_NAME, unique="", most=16), ())    # that must have been read
+    text: str | None = option(optional(text(8192)), None)
+    digest: str | None = option(optional(_DIGEST), None)
+
+
+@dataclass(frozen=True, slots=True)
 class Skills:
-    """Reviewed skills for the reasoner."""
+    """Reviewed guides for the reasoner and the planner. They inform and permit nothing."""
 
     enabled: bool = option(flag, False)
-    mode: str = option(one_of(*MODES), "deterministic")
+    mode: str = option(one_of(*MODES), "llm")
     model: str = option(name, "default")
-    skills: Data = option(data(list), Data("[]"))
+    source: str = option(name, "file")
+    most: int = option(count(1, 8), 2)    # for one review
+    skills: tuple[SkillEntry, ...] = option(items(part(SkillEntry), unique="name", most=16), ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,6 +487,11 @@ class Correlation:
     enabled: bool = option(flag, False)
     units: Data = option(data(list), Data("[]"))
     policies: Data = option(data(list), Data("[]"))
+
+    @property
+    def document(self):
+        """The form that the module reads."""
+        return json.dumps({"version": 1, "units": self.units.value, "policies": self.policies.value})
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +526,13 @@ class Stages:
     correlation: Correlation = option(part(Correlation), Correlation())
     evaluation: Evaluation = option(part(Evaluation), Evaluation())
     learning: Learning = option(part(Learning), Learning())
+
+    # Parts of the project that this file cannot switch on, and why.
+    ELSEWHERE: ClassVar[dict] = {
+        "commitments": "coordination/ is a library with local examples, and not part of the service",
+        "cooperation": "coordination/ is a library with local examples, and not part of the service",
+        "workflows": "workflows/ holds local examples, and is not part of the service that this file describes",
+        "execution": "carrying out an operation is not part of the service. The guarded profile has its own settings"}
 
     @property
     def enabled(self):

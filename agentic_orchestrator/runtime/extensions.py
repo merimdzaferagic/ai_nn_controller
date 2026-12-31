@@ -16,10 +16,12 @@ class Extensions:
 
     memory returns a store with transaction(), read(query) and write(key, value, tags).
     twin returns a Twin, which answers questions with ask(question).
+    skills returns a Shelf, for example a CatalogueShelf with approved Markdown packages.
     """
 
     memory: dict = field(default_factory=dict)
     twin: dict = field(default_factory=dict)
+    skills: dict = field(default_factory=dict)
 
     def __post_init__(self):
         for role in fields(self):
