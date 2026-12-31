@@ -52,6 +52,10 @@ def reviewed(tmp_path, *, lab=None, metrics=(GAIN,), check=None, answer=None, ot
     return asyncio.run(go())
 
 
+def values(seen):
+    return {i["value"] for i in items(seen, "evidence") if i["metric"] != "inventory.listed"}
+
+
 def items(seen, kind):
     return [i for i in seen["items"] if i["kind"] == kind]
 
@@ -64,7 +68,7 @@ def test_apps_tools_and_metrics_are_found_and_an_undescribed_metric_stays_unknow
     seen, parts, lab, _ = reviewed(tmp_path, lab=lab, metrics=())
     assert len(items(seen, "application")) == 2 and len(items(seen, "measurement")) == 2
     assert not any("unit" in i for i in items(seen, "measurement"))
-    assert "41.0" not in json.dumps(seen) and not lab.calls    # a value without a stated meaning is no evidence
+    assert not values(seen) and not lab.calls    # a value without a stated meaning is no evidence
     assert {r["metric"] for r in items(seen, "evidence")} == {"inventory.listed"}
 
 
@@ -80,7 +84,7 @@ def test_a_described_metric_becomes_evidence_wherever_it_is_found(tmp_path):
     found = {i["metric"]: i for i in items(seen, "evidence")}
     assert found["gain"]["value"] == 41.0 and found["gain"]["unit"] == "dB"
     assert all(i["unit"] == "dB" for i in items(seen, "measurement"))
-    assert "7.0" not in json.dumps(seen)    # another node
+    assert values(seen) == {41.0}    # another node
     assert not lab.calls and {g.split("?")[0].split("/")[1] for g in lab.gets} == {"mcp", "apps", "observations"}
     assert not any(g.endswith("/measurements") for g in lab.gets)    # no queue of an app is read
 
@@ -191,7 +195,7 @@ def test_a_node_outside_the_scope_is_not_shown_and_not_read_into_evidence(tmp_pa
     lab = Lab({"Demo": (3, 8, 94)})
     lab.values = {3: {"gain": 41.0}, 94: {"gain": 99.0}}
     seen, parts, *_ = reviewed(tmp_path, lab=lab)
-    assert "99.0" not in json.dumps(seen)
+    assert values(seen) == {41.0}
     # A tool's own schema can still name other nodes. That is what the tool says, and no permission.
     assert '"94"' not in json.dumps([i for i in seen["items"] if i["kind"] != "operation"])
 

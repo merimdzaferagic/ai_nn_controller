@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
-import json
+from math import ceil
 import re
 import time
 
@@ -24,7 +24,9 @@ _TOKEN = re.compile(r"[!-~]{32,256}")
 _NEEDS = {name: ("reasoner",) for name in (
     "tools", "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
 _NEEDS |= {"learning": ("evaluation",)}
-_READY = {"reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
+# With one of these a goal can become part of a decision about an action.
+_MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
+_READY = {"intent": ("llm", "deterministic", "manual"), "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
 class Experiment:
@@ -85,6 +87,8 @@ class Experiment:
 
     def _check(self):
         settings, on = self._settings, self._stages.enabled
+        if self._stages.intent.enabled:
+            self._check_intent()
         for stage in on:
             for need in _NEEDS.get(stage, ()):
                 if need not in on:
@@ -105,6 +109,15 @@ class Experiment:
             if settings.review.timeout <= least:
                 raise Invalid("review.timeout", f"must be longer than {least:g}, the time for one answer of the model")
 
+    def _check_intent(self):
+        intent = self._stages.intent
+        if intent.activation == "automatic":
+            for name in _MORE_THAN_WATCHING:
+                if getattr(self._stages, name).enabled:
+                    raise Invalid("stages.intent.activation", f"automatic is only for observation, without stages.{name}")
+        if self._uses_model("intent") and not self._settings.model(intent.model).goal_text:
+            raise Invalid("stages.intent.model", "this model has goal_text: false, so it cannot read a request")
+
     def _uses_model(self, stage):
         chosen = getattr(self._stages, stage)
         return chosen.enabled and getattr(chosen, "mode", None) == "llm" and hasattr(chosen, "model")
@@ -119,11 +132,12 @@ class Experiment:
         if stages.reasoner.enabled:
             parts.append(Part("readings", self._readings, ("context",)))
             parts.append(Part("evidence", self._evidence, ("context", "readings")))
-        if settings.operators:
-            parts.append(Part("operators", self._intake, ("goals",), listen=lambda intake: intake.listen()))
         models = ("models",) if any(self._uses_model(name) for name in stages.enabled) else ()
         if models:
             parts.append(Part("models", self._models))
+        if settings.operators:
+            needs = ("context", *(("models",) if self._uses_model("intent") else ())) if stages.intent.enabled else ()
+            parts.append(Part("operators", self._intake, ("goals", *needs), listen=lambda intake: intake.listen()))
         if stages.reasoner.enabled:
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *models),
                               run=lambda reasoner: reasoner.run()))
@@ -175,9 +189,36 @@ class Experiment:
         from ..goal_lifecycle.storage import FileStore, PersistentGoalBook
         return PersistentGoalBook(self._now, assigned, FileStore(directory))
 
-    def _intake(self, goals):
+    def _intake(self, goals, context=None, models=None):
         from ..goal_lifecycle.operator_intake import OperatorIntake
-        return OperatorIntake(goals, self._found, self._now, log=self._log)
+        desk = self._desk(context, models) if self._stages.intent.enabled else None
+        return OperatorIntake(goals, self._found, self._now, log=self._log, intent=desk)
+
+    def _desk(self, context, models):
+        from ..goal_lifecycle.intent import Defaults, DeterministicIntent, IntentDesk, ManualIntent
+        intent, goals = self._stages.intent, self._settings.goals
+        if intent.mode == "llm":
+            from ..reasoning.intent import ModelIntent
+            translator = ModelIntent(models.stage("intent", intent.model))
+        else:
+            translator = {"deterministic": DeterministicIntent, "manual": ManualIntent}[intent.mode]()
+        return IntentDesk(
+            translator, lambda operator: self._offered(context, operator),
+            Defaults(goals.priority, goals.budget, ceil(self._settings.review.freshness), goals.lifetime),
+            automatic=intent.activation == "automatic")
+
+    def _offered(self, context, operator):
+        """Return the nodes that this operator may name, with the apps and values that are known there now."""
+        from ..goal_lifecycle.intent import Place
+        found, known = context.snapshot(partial=True), {}
+        for row in found.memberships if found else ():
+            known.setdefault((row.controller, row.node), {})[row.app] = []
+        for row in found.measurements if found else ():
+            known[row.controller, row.node][row.app].append(row.name)
+        return [Place(resource, controller, node, tuple(
+                    (app, tuple(names)) for app, names in sorted(known.get((controller, node), {}).items())))
+                for controller, node, resource in self._nodes()
+                if (self._settings.environment.name, resource) in operator.scopes]
 
     def _context(self):
         from ..context.registry import DiscoveryRegistry, controller_discovery

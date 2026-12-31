@@ -3,6 +3,8 @@
     main.py [--config FILE]                start the service
     main.py [--config FILE] --check        show what this file would run, and start nothing
     main.py --status [PID]                 ask the service with this process ID, 1 in a container
+    main.py --say [PID]                    send a request in plain words. Give your token on the first
+                                           line of the standard input, and the words after it
 """
 
 import argparse
@@ -41,6 +43,7 @@ class Command:
         only = parser.add_mutually_exclusive_group()
         only.add_argument("--check", action="store_true", help="show what the file would run, and start nothing")
         only.add_argument("--status", nargs="?", type=int, const=1, metavar="PID", help="ask a running service")
+        only.add_argument("--say", nargs="?", type=int, const=1, metavar="PID", help="send words to a running service")
         self._asked = parser.parse_args(words)
         self.env = dict(env) | ({CONFIG: self._asked.config} if self._asked.config is not None else {})
 
@@ -48,6 +51,9 @@ class Command:
         """Return the exit code, or None if the service should start."""
         if self._asked.status is not None:
             return self._status(self._asked.status)
+        if self._asked.say is not None:
+            from ..goal_lifecycle.goal_client import main
+            return main(["", str(self._asked.say)], sys.stdin, plain=True)
         return self._check() if self._asked.check else None
 
     def _check(self):

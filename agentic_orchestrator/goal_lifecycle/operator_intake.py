@@ -100,10 +100,11 @@ def _time(value):
 class OperatorIntake:
     """Trusted setup supplies a goal book built with the assignments of these operators."""
 
-    def __init__(self, book, found, clock, *, log=print, delay=REFUSAL_DELAY, timeout=TIMEOUT):
+    def __init__(self, book, found, clock, *, log=print, delay=REFUSAL_DELAY, timeout=TIMEOUT,
+                 intent=None):
         self._book, self._operators, self._clock = book, tuple(found), clock
         self._log, self._delay, self._timeout = log, delay, timeout
-        self._open = 0
+        self._open, self._intent = 0, intent    # an IntentDesk, or None to refuse plain words
         scopes = {o.name: o.scopes for o in self._operators}
         _require(all(view.goal.scope in scopes.get(view.goal.owner, ())
                      for view in book.snapshots() if not view.terminal_reason),
@@ -127,27 +128,96 @@ class OperatorIntake:
         """Answer one request. Returns the reply and whether the token was accepted."""
         entry = dict.fromkeys(("operator", "action", "goal", "revision"))
         try:
-            doc = load(raw, MAX_REQUEST)
-            operator = self._operator(doc.get("token"))
-            entry["operator"] = operator.name
-            _require(set(doc) == {"version", "token", "request"} and type(doc["version"]) is int
-                     and doc["version"] == 1 and type(doc["request"]) is dict, "invalid request")
-            reply = dict(self._act(operator, doc["request"], entry), ok=True)
-            result = "ok"
-        except Refused as exc:
+            operator, request = self._opened(raw, entry)
+            reply = dict(self._act(operator, request, entry), ok=True)
+        except Exception as exc:  # noqa: BLE001 - an unexpected one is raised again
+            reply = self._refusal(exc)
+        return self._closed(entry, reply)
+
+    async def answer(self, raw):
+        """Answer like handle(), and also a request in plain words if there is a desk for them."""
+        entry = dict.fromkeys(("operator", "action", "goal", "revision"))
+        try:
+            operator, request = self._opened(raw, entry)
+            if self._intent is None or request.get("action") != "intent":
+                reply = dict(self._act(operator, request, entry), ok=True)
+            else:
+                entry["action"] = "intent"
+                reply = await self._understand(operator, request, entry)
+        except Exception as exc:  # noqa: BLE001 - as above
+            reply = self._refusal(exc)
+        return self._closed(entry, reply)
+
+    def _opened(self, raw, entry):
+        doc = load(raw, MAX_REQUEST)
+        operator = self._operator(doc.get("token"))
+        entry["operator"] = operator.name
+        _require(set(doc) == {"version", "token", "request"} and type(doc["version"]) is int
+                 and doc["version"] == 1 and type(doc["request"]) is dict, "invalid request")
+        return operator, doc["request"]
+
+    @staticmethod
+    def _refusal(exc):
+        if isinstance(exc, Refused):
             result = str(exc)
-        except KeyError:
+        elif isinstance(exc, KeyError):
             result = "not-found"
-        except PermissionError:
+        elif isinstance(exc, PermissionError):
             result = "forbidden"
-        except OSError:
+        elif isinstance(exc, OSError):
             result = "unavailable"
-        except (ValueError, TypeError, OverflowError) as exc:
+        elif isinstance(exc, (ValueError, TypeError, OverflowError)):
             result = _REASONS.get(str(exc), "invalid")
-        if result != "ok":
-            reply = {"ok": False, "error": result}
+        else:
+            raise exc
+        return {"ok": False, "error": result}
+
+    def _closed(self, entry, reply):
+        result = "ok" if reply["ok"] else reply["error"]
         self._log(json.dumps(dict(entry, audit="goal-intake", result=result), sort_keys=True))
         return reply, result != "unauthorized" and entry["operator"] is not None
+
+    async def _understand(self, operator, request, entry):
+        """Make a goal from plain words. A repeated request finds the same goal and asks no model."""
+        from .intent import NoTranslation, Unclear
+        desk = self._intent
+        words, number, place = desk.read(request)
+        places = {p.resource: p for p in desk.places(operator)}
+        if place is not None and place not in places:
+            raise PermissionError(place)
+        key = entry["goal"] = desk.key(operator.name, words, number, place)
+        first, second = (f"{operator.name}:intent-{step}:{number}" for step in ("draft", "start"))
+        if not self._known(first, key):
+            if self._book.changes() >= MAX_CHANGES:
+                raise Refused("full")
+            self._room(operator)
+            try:
+                found, way = await desk.draft(operator, words, place)
+            except Unclear as exc:
+                return {"ok": False, "error": "unclear", "question": str(exc), "choices": sorted(places)[:32]}
+            except NoTranslation as exc:
+                return {"ok": False, "error": "no-translation", "reason": str(exc)}
+            if not self._known(first, key):    # the same request can have come twice meanwhile
+                self._room(operator)
+                environment, = {e for e, resource in operator.scopes if resource == found.resource}
+                self._book.create(operator.name, desk.goal(
+                    operator.name, key, number, found, way, environment, self._clock()), first)
+        view = self._mine(operator, key)
+        entry["revision"], note = view.revision, None
+        if desk.automatic and view.revision == 1 and not view.terminal_reason:
+            others = any(v.goal.scope == view.goal.scope and v.goal.state == "active" for v in self._book.snapshots())
+            note = "another-goal" if others else desk.doubt(operator, words, place, view.goal.resource_id)
+            if note is None:
+                view = self._book.update(operator.name, replace(view.goal, state="active"), 1, second)
+                entry["revision"] = view.revision
+        return dict(self._full(view), ok=True, **({"note": note} if note else {}))
+
+    def _known(self, request, key):
+        """Say whether this request made this goal already. The same ID with other words is refused."""
+        prior = self._book.accepted([request]).get(request)
+        if prior is not None and prior.record_id != key:
+            raise Refused("request-conflict")
+        return prior is not None
 
     def _act(self, operator, request, entry):
         action = request.get("action")
@@ -261,7 +331,7 @@ class OperatorIntake:
         self._open += 1
         try:
             raw = await asyncio.wait_for(reader.readuntil(b"\n"), self._timeout)
-            reply, known = self.handle(raw[:-1])
+            reply, known = await self.answer(raw[:-1])
             if not known:  # holds the connection, so guessing stays slow
                 await asyncio.sleep(self._delay)
             writer.write(json.dumps(reply).encode() + b"\n")
