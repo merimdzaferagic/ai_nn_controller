@@ -180,11 +180,11 @@ class OutcomeBook:
 
     # Changes
 
-    def report(self, trial, who, at, receipt, environment):
-        """Start the observation. Return the trial, or raise ValueError with a reason. The same report again changes nothing."""
+    def report(self, trial, by, at, receipt, environment):
+        """Start the observation. by says who did it. Return the trial, or raise ValueError with a reason. The same report again changes nothing."""
         with self._transaction() as now:
             known = self._trials.get(trial.id)
-            applied = {"at": now if at is None else at, "by": f"operator:{who}", "receipt": receipt}
+            applied = {"at": now if at is None else at, "by": by, "receipt": receipt}
             if known:
                 _require(known.applied["receipt"] == receipt and at in (None, known.applied["at"]), "conflict")
                 return known
@@ -195,8 +195,14 @@ class OutcomeBook:
                 trial.id, trial.id, trial.goal, trial.candidate["revision"], *environment, trial.resource, "draft", None,
                 tuple(trial.candidate["evidence"]), issued, until, tuple(Expect(*row) for row in trial.expect)))
             reference = "report:" + hashlib.sha256(json.dumps([trial.id, receipt]).encode()).hexdigest()
-            self._journal.receive(trial.id, Receipt(reference, applied["by"], "operator", trial.id, applied["at"], True))
+            self._journal.receive(trial.id, Receipt(reference, by, by.partition(":")[0], trial.id, applied["at"], True))
             return self._change(trial, applied=applied, until=until)
+
+    def confirm(self, key, receipt):
+        """Add the receipt that came with the answer. It says nothing about the outcome."""
+        with self._transaction():
+            trial = self._trials[key]
+            return self._change(trial, applied=trial.applied | {"receipt": receipt})
 
     def observe(self, key, readings):
         """Give the journal new readings of one trial. It refuses what is late, stale, derived or about something else."""

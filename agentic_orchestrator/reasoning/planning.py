@@ -28,6 +28,15 @@ Answer with one JSON object and nothing else:
 - purpose: one short sentence, based only on the data. Say what is uncertain.
 - uncertainty: a number from 0 (certain) to 1 (a guess)."""
 
+# What a model is told instead if nobody looks at its choice.
+_SUGGESTS = """\
+You help a human operator who watches a network. You cannot act. Whatever you choose is only a
+suggestion that a person looks at. The user message"""
+_ACTS = """\
+You help a human operator who runs a network. Fixed rules check what you choose. It may then be
+carried out without a person who looks at it, so choose nothing if you are not sure. The user message"""
+DIRECT = INSTRUCTIONS.replace(_SUGGESTS, _ACTS)
+
 _VALUE = {"type": ["number", "boolean", "string", "null"]}
 ANSWER = _object(operation={"anyOf": [{"type": "string"}, {"type": "null"}]}, inputs={"type": "array", "items": _VALUE},
                  purpose={"type": "string"}, uncertainty={"type": "number"})
@@ -76,15 +85,16 @@ class ModelPlanning(Strategy):
 
     name = "llm"
 
-    def __init__(self, model):
+    def __init__(self, model, *, direct=False):
         self._model, self.seconds = model, model.model.timeout + 1
+        self._instructions = DIRECT if direct else INSTRUCTIONS
 
     async def choose(self, turn, offers):
         ids = {f"o{at}": offer for at, offer in enumerate(offers, 1)}
         data = turn.describe(self._model.goal_text) | turn.known | {
             "operations": [{"id": key, **offer.describe()} for key, offer in ids.items()]}
         try:
-            said = await self._model.ask(INSTRUCTIONS, data, ANSWER)
+            said = await self._model.ask(self._instructions, data, ANSWER)
         except NoReply as no:
             raise Failed(no.reason) from None
         key, given, purpose, doubt = (said[name] for name in ANSWER["properties"])

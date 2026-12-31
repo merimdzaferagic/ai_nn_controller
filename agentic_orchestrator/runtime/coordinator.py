@@ -155,6 +155,14 @@ class Coordinator:
         self._track()
         return self._planner.wake(view.goal.record_id, self._clock())
 
+    def again(self):
+        """Review the goals soon that rest because nothing changed."""
+        for goal in [goal for goal, (_, why) in self._resting.items() if why == "no-progress"]:
+            try:
+                self.wake(self._book.inspect(goal))
+            except (KeyError, OSError, ValueError):
+                pass    # it is over, or the next look finds it
+
     # Sources
 
     async def _watch(self, source_id):

@@ -369,7 +369,7 @@ def test_a_wrong_choice_is_named(changes, where):
         Experiment(resolve.settings({**base, **changes, "stages": {"reasoner": RULE, **changes.get("stages", {})}}))
 
 
-@pytest.mark.parametrize("name", ["commitments", "cooperation", "workflows", "execution"])
+@pytest.mark.parametrize("name", ["commitments", "cooperation", "workflows"])
 def test_a_part_that_only_exists_offline_says_so(name):
     with pytest.raises(Invalid, match=f"stages.{name}: .*not part of the service"):
         resolve.settings({"version": 1, "stages": {name: {"enabled": True}}})

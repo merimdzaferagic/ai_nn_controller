@@ -99,6 +99,7 @@ persistence:            # directories that survive a restart. null keeps the sta
   journal: null
   memory: null
   outcomes: null
+  execution: null       # what the Orchestrator carried out itself
 
 # Optional stages. mode is llm (ask a model), deterministic (fixed rules) or manual (an operator).
 stages:
@@ -122,7 +123,7 @@ stages:
     mode: llm
     model: default
     fallback: none      # deterministic answers with fixed rules if the model fails
-  planning:             # suggests a reviewed operation and never carries it out
+  planning:             # suggests a reviewed operation
     enabled: false
     mode: llm
     model: default
@@ -173,6 +174,17 @@ stages:
     #   needs: [assurance]       # twin or assurance must have spoken for it
     #   uncertainty: null        # the most that the planner may state
     #   per_hour: null
+  execution:            # who carries out a suggestion. Off: you do
+    enabled: false
+    mode: guard         # the separate guard, after an approval. direct: the Orchestrator itself
+    per_hour: 4         # direct: the most in one hour, also over a restart
+    stop_after_failures: 1      # direct: then it waits until an operator says resume
+    timeout: 30         # direct: seconds for one answer of the controller
+    socket: null        # guard: where it asks whether a request still stands
+    actions: []         # guard: what its own file calls an operation at a node
+    # - name: tune-3
+    #   operation: Demo_tune_once
+    #   node: 3
   memory:               # earlier results for the next review
     enabled: false
     backend: memory     # or file, which needs persistence.memory
@@ -210,7 +222,7 @@ stages:
     #   terms:          # the first one is the node of the goal
     #     - {name: here, metric: gain, unit: dB}
     #     - {name: there, metric: gain, unit: dB, relation: neighbour}
-  evaluation:           # judges by later readings what came of a suggestion that you carried out
+  evaluation:           # judges by later readings what came of a suggestion that was carried out
     enabled: false
     mode: deterministic
     model: default
@@ -220,4 +232,4 @@ stages:
     strategy: lessons
 
 # Not available here: commitments and cooperation between planners (coordination/) and the examples in
-# workflows/ are libraries for local use. Carrying out an operation has settings of its own.
+# workflows/ are libraries for local use.

@@ -93,9 +93,20 @@ def document(lab, model):
     return path
 
 
+def acts(lab):
+    """Let the DUMMY operation change the node at once."""
+    def result(name, arguments, found):
+        if not name.endswith("_tune_once"):
+            return found
+        lab.values[arguments["node_id"]] = {"gain": float(arguments["gain"])}
+        return {"success": True, "result": {"result": {"status": "queued"}, "request_id": "r-1"}}
+    return result
+
+
 async def go():
     async with McpLab() as lab, FakeModel(answer) as model:
         path = document(lab, model)
+        lab.result = acts(lab)
         names = {int(one.origin.rsplit(":", 1)[1]): name for one, name in ((lab, "controller"), (model, "model"))}
         sys.addaudithook(watch)
         from agentic_orchestrator.config.resolve import load
@@ -154,8 +165,10 @@ async def go():
                 one = await until(shown)
                 found["candidate"] = {"operation": one["operation"], "authorized": one["authorized"]}
                 await asyncio.sleep(0.1)
+                direct = on.get("execution") == "direct"
                 if "evaluation" in on:
-                    assert (await ask("applied", candidate=one["id"]))["ok"]
+                    if not direct:
+                        assert (await ask("applied", candidate=one["id"]))["ok"]
                     lab.values[3] = {"gain": 50.0}    # somebody did it at the node
                     if on["evaluation"] == "manual":
                         while (await ask("outcomes"))["outcomes"][0]["state"] != "waiting":
@@ -177,7 +190,7 @@ async def go():
         print(json.dumps(found | {
             "parts": list(parts.names), "modules": sorted(used), "connects": sorted(names.get(port, str(port)) for port in connects),
             "writes": sorted({str(Path(w).relative_to(folder)) if Path(w).is_relative_to(folder) else w for w in writes}), "started": started,
-            "tools": sorted({name for name, _ in lab.used}), "posts": sorted({p for _, p, _ in lab.calls}),
+            "tools": sorted({name for name, _ in lab.used}), "acted": sum(name.endswith("_tune_once") for name, _ in lab.used), "posts": sorted({p for _, p, _ in lab.calls}),
             "asked": {name: sorted(kinds) for name, kinds in asked.items()}, "tasks": left}))
 
 

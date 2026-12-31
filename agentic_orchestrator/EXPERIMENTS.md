@@ -4,8 +4,12 @@ You describe an experiment in one YAML file and start it with one command. You s
 you want, and the Orchestrator reads the network through the controller, judges what it sees and looks
 again. Every other stage is optional and off until your file turns it on.
 
-The service never sends a command. It can suggest an operation. A person carries it out, or the
-separate [guard](GUARDED.md) does after an operator approved exactly that one.
+The service can suggest an operation. You choose who carries it out:
+
+- you, with your own means. This is the default.
+- the separate [guard](GUARDED.md), after an operator approved exactly that one.
+- the Orchestrator itself, if your file says `execution.mode: direct`. See
+  [Let the Orchestrator act](#let-the-orchestrator-act).
 
 If you use the earlier environment settings, nothing changes for you. See
 [Upgrade and go back](#upgrade-and-go-back).
@@ -90,7 +94,7 @@ you: plain words, or a goal that you write out
                                   v
                              [planning] -> [twin] -> [assurance] -> [governance] -> suggestion
                                                                                         |
-        next review  <-  [learning]  <-  [evaluation] by later readings  <-  you carry it out
+        next review  <-  [learning]  <-  [evaluation] by later readings  <-  you, the guard or [execution]
 ```
 
 Stages in brackets are optional. The rest is always there: goals, discovery of the network, readings,
@@ -106,10 +110,11 @@ Copy one of these and change it.
 | [`experiments/reasoning.yaml`](experiments/reasoning.yaml) | `reasoner` | only the judgement of a model, with goals that you write out |
 | [`experiments/assurance.yaml`](experiments/assurance.yaml) | `reasoner`, `assurance` | a second model checks the first one |
 | [`experiments/manual.yaml`](experiments/manual.yaml) | `intent`, `tools`, `reasoner`, `planning`, `assurance`, `governance`, `evaluation` | rules and people, and no model at all |
-| [`experiments/full.yaml`](experiments/full.yaml) | all | everything together |
+| [`experiments/direct.yaml`](experiments/direct.yaml) | `intent`, `reasoner`, `planning`, `execution`, `evaluation` | the Orchestrator acts by itself, step after step |
+| [`experiments/full.yaml`](experiments/full.yaml) | all but `execution` | everything together, and you carry it out |
 
-The last four read a metric `gain`, so the controller must keep its readings, as in the quick start and
-the [main README](../README.md#optional-observation-export). `manual.yaml` and `full.yaml` name a DUMMY app and operation.
+The last five read a metric `gain`, so the controller must keep its readings, as in the quick start and
+the [main README](../README.md#optional-observation-export). `manual.yaml`, `direct.yaml` and `full.yaml` name a DUMMY app and operation.
 Put your own there.
 
 [`config/defaults.yaml`](config/defaults.yaml) lists every setting with its default and a short
@@ -129,6 +134,7 @@ model, `deterministic` uses fixed rules, and `manual` waits for an operator.
 | `twin` | asks a separate simulation about a suggestion | `llm`, `deterministic`, `manual` | planning |
 | `assurance` | gives an independent second opinion | `llm`, `deterministic`, `manual` | reasoner, and planning if manual |
 | `governance` | applies your policies, or asks a person | `deterministic`, `manual` | planning |
+| `execution` | carries out a suggestion, or hands it to the guard | `direct`, `guard` | planning, and evaluation if direct |
 | `memory` | keeps earlier results and notes for later reviews | none | reasoner |
 | `skills` | gives reviewed guides to the models | `llm`, `deterministic`, `manual` | reasoner |
 | `correlation` | compares readings of related nodes | none | reasoner |
@@ -139,8 +145,8 @@ A stage that is off is not built, not loaded and not contacted. A stage without 
 refused at the start with the name of the setting. "Off" never means "approved": a suggestion shows
 which reviews it had.
 
-A goal starts by itself only with `activation: automatic` and only if `planning`, `twin`, `assurance`
-and `governance` are off. In all other cases you activate it.
+A goal starts by itself only with `activation: automatic` and only if `planning`, `twin`, `assurance`,
+`governance` and `execution` are off. In all other cases you activate it.
 
 ### Models
 
@@ -202,9 +208,73 @@ cases of its profile and is good for a first try. What a twin says is always mar
 never evidence. `needed: true` stops every suggestion that it does not support. The
 [DUMMY twin](SHADOW.md) shows the container and the shared socket directory.
 
+### Let the Orchestrator act
+
+```yaml
+persistence: {outcomes: /outcomes, execution: /execution}
+stages:
+  execution:
+    enabled: true
+    mode: direct
+    per_hour: 4
+    stop_after_failures: 1
+  evaluation: {enabled: true, window: 60}
+```
+
+The Orchestrator then calls the app's MCP tool itself, waits for the readings that follow, and uses the
+result for its next suggestion. You do not report `applied`. A model still only suggests. Fixed code
+decides whether to call.
+
+**What it may do.** It calls only operations that you list under `planning.operations`, at the listed
+nodes, with values inside `limits`. Every input needs a limit, or a fixed value in `values`. The
+operation must be one that the app offers with `@agent_controlled`. It never sends a direct command such
+as `set_gain`, because that would pass by the logic of the app. `--check` prints all that may be carried out.
+
+**What comes first.** Your twin, assurance and governance stay optional. Those that are on must let the
+suggestion through. A refusal counts here even with `refusal: mark`. What you hand in with `suggest` goes the same way. With `governance.mode: manual` you approve each one, and the Orchestrator then
+carries it out. The app, the controller's validators, policies and arbitration check the call as always.
+
+**When it stops.**
+
+| `reason` | What happened | What to do |
+|---|---|---|
+| `failures` | an operation failed, was refused by the app, or no reading shows what came of it | look at `outcomes`, then `resume` |
+| `unknown-answer` | nobody knows whether the call arrived. It is never sent again | look at the node, then `resume` |
+| `stopped` | an operator said `{"action": "stop"}` | `resume` |
+| `too-often` | the limit per hour is reached | nothing, it goes on later |
+| `observation-running` | the last change at this node is still being observed | nothing |
+| `goal-holds` | the measurable limits of the goal already hold | nothing |
+| `still-holds` | the same was just done, it worked, and the values are still as expected | nothing |
+| `not-admitted` | the assurance did not agree | look at the reason, or do it yourself |
+| `not-an-operation`, `no-limit` | it is a direct command, or an input has no limit | change the file or do it yourself |
+
+`stop` works at once and also after a restart. It cannot call back what was already sent. An answer
+that says "queued" is no success. Only later readings count.
+
+**Before you use it on real equipment:** try it with DUMMY nodes. Use narrow limits and low counts. Make
+`evaluation.window` longer than the node needs to show a change. Other apps can change the same value,
+and nothing reserves a node for the Orchestrator. There is no automatic undo.
+
+### Hand over to the guard
+
+```yaml
+stages:
+  execution:
+    enabled: true
+    mode: guard
+    socket: /run/actions/actions.sock
+    actions: [{name: tune-3, operation: Demo_tune_once, node: 3}]
+```
+
+The Orchestrator writes a request for the action that the [guard's own file](GUARDED.md) calls `tune-3`,
+with the resource `node:lab:3`. You find it in `--status` below the stage `execution`. Give it to the guard and
+approve it there. The guard needs its own reviewer and calls the app at most once. Report it afterwards
+with `applied`. Add `compose.assurance.yaml` and `compose.guarded.yaml` to the compose files. If
+the guard is missing or stops, nothing is carried out. The Orchestrator never takes its place.
+
 ### Outcomes and lessons
 
-After you carried out a suggestion, report it with `applied`. The service then reads the expected
+After you carried out a suggestion, report it with `applied`. The Orchestrator reports its own. The service then reads the expected
 metrics for `evaluation.window` seconds and says `success`, `partial`, `failure` or `unknown`. Your
 report alone is no success. The cause stays "unconfirmed", and `doubts` names what else could explain
 the values. The next review knows the outcome, and the fixed rule does not suggest again what failed
@@ -236,6 +306,7 @@ persistence:
   journal: /journal
   memory: /memory
   outcomes: /outcomes
+  execution: /execution       # only with execution.mode: direct
 ```
 
 Compose has a volume for each of them. Without this block everything stays in memory and is gone after a
@@ -280,12 +351,14 @@ An action exists only while its stage is on. You see and change only your own go
 | `simulate` | asks the twin (`twin.mode: manual`) | `candidate` |
 | `compare` | says what its result means: `supports`, `contradicts` or `unknown` | `candidate`, `verdict` |
 | `verdict` | your review of a suggestion (`assurance.mode: manual`) | `candidate`, `verdict` |
-| `approve` | agrees to a suggestion (`governance.mode: manual`). It carries out nothing | `candidate` |
+| `approve` | agrees to a suggestion (`governance.mode: manual`). Only the execution stage would then carry it out | `candidate` |
 | `reject` | refuses it | `candidate` |
 | `applied` | reports that you carried it out | `candidate`, optional `at`, `receipt` |
 | `outcomes` | lists what came of them | |
 | `evaluate` | your own judgement, kept beside the readings | `candidate`, `outcome`, optional `text` |
-| `stop` | ends an observation without a result | `candidate` |
+| `stop` | ends an observation without a result. With `execution.mode: direct` and without a `candidate` it stops the Orchestrator from acting | `candidate` |
+| `resume` | lets it act again (`execution.mode: direct`) | |
+| `executions` | lists what it carried out and why it is stopped (`execution.mode: direct`) | |
 | `proposals` | lists what a learning strategy proposes | |
 | `rule` | notes your decision. You make the change yourself in the file | `id`, `ruling`: `accept` or `reject` |
 | `note` | adds something you know about a node | `goal`, `text`, optional `seconds` |
@@ -303,6 +376,7 @@ An action exists only while its stage is on. You see and change only your own go
 | `the secret cannot be read` | the variable is missing in `keys.env`, or the container's user cannot read the file |
 | `AGENTIC_CONFIG replaces AGENTIC_...` | use the file or the earlier settings, not both |
 | `"ready": false` | the controller cannot be reached. Check `origin` and the name of the network |
+| `planning` says `not-offered` | the app does not run or does not offer the operation. Its `node_id` must list its nodes, and `controllers.nodes` must have all of them |
 | suggestions are withheld with `not-reviewed` | a policy needs a review of a stage that is off or had no answer |
 | the controller ends right after the start | a node was not registered yet. Start it again |
 

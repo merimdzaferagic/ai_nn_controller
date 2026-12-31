@@ -12,13 +12,13 @@ WAIT = 2    # seconds for a newer network context before a question
 # A stage works only with these other ones.
 _NEEDS = {name: ("reasoner",) for name in (
     "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation")}
-_NEEDS |= {"learning": ("evaluation", "memory")}
+_NEEDS |= {"learning": ("evaluation", "memory"), "execution": ("reasoner", "planning")}
 # With one of these a goal can become part of a decision about an action.
-_MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
+_MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance", "execution"
 # The ways that exist for each stage. An empty one has no choice.
 _READY = {
     "intent": MODES, "tools": MODES, "reasoner": ("deterministic", "llm"), "planning": MODES, "twin": MODES, "assurance": MODES,
-    "governance": ("deterministic", "manual"), "skills": MODES, "correlation": (), "memory": (), "evaluation": MODES, "learning": ()}
+    "governance": ("deterministic", "manual"), "execution": ("direct", "guard"), "skills": MODES, "correlation": (), "memory": (), "evaluation": MODES, "learning": ()}
 
 
 def uses_model(stages, name):
@@ -63,6 +63,8 @@ class Checks:
             self._check_assurance()
         if self._stages.governance.enabled:
             self._check_governance()
+        if self._stages.execution.enabled:
+            self._check_execution()
         if self._stages.skills.enabled:
             self._check_skills()
         if self._stages.correlation.enabled:
@@ -114,6 +116,8 @@ class Checks:
             raise Invalid("persistence.journal", "needs stages.reasoner")
         if kept.outcomes and not self._stages.evaluation.enabled:
             raise Invalid("persistence.outcomes", "needs stages.evaluation")
+        if kept.execution and not (self._stages.execution.enabled and self._stages.execution.mode == "direct"):
+            raise Invalid("persistence.execution", "needs stages.execution with mode: direct")
         if memory.enabled and memory.backend not in ("memory", "file", *self._extensions.memory):
             raise Invalid("stages.memory.backend", "no such backend")
         if bool(kept.memory) is not (memory.enabled and memory.backend == "file"):
@@ -184,6 +188,32 @@ class Checks:
             raise Invalid("stages.governance.enabled", "needs stages.planning")
         if chosen.mode == "manual" and chosen.policies:
             raise Invalid("stages.governance.policies", "is only for mode: deterministic")
+
+    def _check_execution(self):
+        """Without later readings or a record that survives a restart, the service must not act."""
+        chosen, kept, where = self._stages.execution, self._settings.persistence, "stages.execution"
+        if chosen.mode == "direct":
+            if not self._stages.evaluation.enabled:
+                raise Invalid(f"{where}.mode", "direct needs stages.evaluation, because later readings say whether it may go on")
+            for name in ("execution", "outcomes"):
+                if getattr(kept, name) is None:
+                    raise Invalid(f"persistence.{name}", "needed for stages.execution with mode: direct, so that a restart repeats nothing")
+            for name in ("socket", "actions"):
+                if getattr(chosen, name):
+                    raise Invalid(f"{where}.{name}", "is only for mode: guard")
+            return
+        if chosen.socket is None or len(chosen.socket.encode()) > 100:
+            raise Invalid(f"{where}.socket", "needed for mode: guard, with at most 100 bytes")
+        if not chosen.actions:
+            raise Invalid(f"{where}.actions", "needs the name of at least one action of the guard")
+        listed = {f"{o.app}_{o.operation}": o for o in self._stages.planning.operations}
+        for at, one in enumerate(chosen.actions):
+            if one.operation not in listed:
+                raise Invalid(f"{where}.actions[{at}].operation", "is not in stages.planning.operations")
+            if one.node not in (listed[one.operation].nodes or self._nodes):
+                raise Invalid(f"{where}.actions[{at}].node", "is not a node of this operation")
+            if not listed[one.operation].expect:
+                raise Invalid(f"{where}.actions[{at}].operation", "needs expect, because the guard looks at a reading afterwards")
 
     def _check_evaluation(self):
         planning = self._stages.planning

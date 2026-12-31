@@ -1,7 +1,8 @@
 """Composes the service from one configuration file.
 
 It chooses the parts, checks that they fit together and hands each one what it needs. The parts
-themselves are the ones that the earlier settings use too. Nothing here can send a command.
+themselves are the ones that the earlier settings use too. Only the execution stage can act, and
+only if the file asks for it.
 """
 
 from dataclasses import asdict
@@ -55,12 +56,23 @@ class Experiment:
     def plan(self):
         """Describe what would be built, without secrets."""
         models = {getattr(self._stages, name).model for name in self._stages.enabled if self._uses_model(name)}
-        return {
+        found = {
             "profile": self._settings.profile, "parts": [[name, list(needs)] for name, needs in self._assembly.needs.items()],
             "stages": self._chosen(),
             "models": {name: {"model": self._settings.model(name).model, "endpoint": self._settings.model(name).endpoint}
                        for name in sorted(models)},
             "controllers": {c.name: {"origin": c.origin, "nodes": list(c.nodes)} for c in self._controllers}}
+        return found | ({"execution": self._acting()} if self._stages.execution.enabled else {})
+
+    def _acting(self):
+        """Say what may be carried out, and by whom."""
+        chosen, listed = self._stages.execution, self._stages.planning.operations
+        if chosen.mode == "guard":
+            return {"mode": "guard", "socket": chosen.socket, "actions": {one.name: [one.operation, one.node] for one in chosen.actions}}
+        nodes = {c.name: list(c.nodes) for c in self._controllers}
+        return {"mode": "direct", "per_hour": chosen.per_hour, "stop_after_failures": chosen.stop_after_failures, "operations": [
+            {"operation": f"{o.app}_{o.operation}", "nodes": list(o.nodes) or sorted({n for c, own in nodes.items() if o.controller in (None, c) for n in own}, key=int),
+             "limits": {limit.name: list(limit.choices) or [limit.low, limit.high] for limit in o.limits}} for o in listed]}
 
     def about(self, parts):
         """Describe the running service. It is ready once it knows what the controllers offer."""
@@ -69,6 +81,8 @@ class Experiment:
                "stages": self._chosen()}
         if "tools" in parts:
             doc["tools"] = parts["tools"].catalogue.status()
+        if self._direct:
+            doc["execution"] = parts["execution"].status()
         return doc | ({"models": parts["models"].status()} if "models" in parts else {})
 
     def _chosen(self):
@@ -80,6 +94,10 @@ class Experiment:
             if self._uses_model(name):
                 found[name]["model"] = stage.model
         return found
+
+    @property
+    def _direct(self):
+        return self._stages.execution.enabled and self._stages.execution.mode == "direct"
 
     def _uses_model(self, stage):
         return uses_model(self._stages, stage)
@@ -132,6 +150,12 @@ class Experiment:
             if settings.persistence.journal:
                 parts.append(Part("journal", self._journal))
                 more += ("journal",)
+            if self._direct:
+                parts.append(Part("execution", self._execution, ("evaluation",)))
+                more += ("execution",)
+            elif stages.execution.enabled:
+                parts.append(Part("execution", self._handover, ("goals", "evidence"), listen=lambda desk: desk.listen()))
+                more += ("execution",)
             parts.append(Part("loop", self._loop, ("goals", "context", "evidence", "operators", "reasoner", *asks, *more),
                               run=lambda loop: loop.run()))
         return parts
@@ -408,12 +432,42 @@ class Experiment:
             return PolicyGovernance(chosen.policies, clock=self._clock)
         return ManualGovernance(signed("approve", "reject"))
 
+    def _execution(self, evaluation):
+        from ..goal_lifecycle.storage import FileStore
+        from .execution import NAMESPACE, ExecutionBook
+        chosen = self._stages.execution
+        store = FileStore(self._settings.persistence.execution, name="execution.json", namespace=NAMESPACE)
+        return ExecutionBook(self._place, store, evaluation.book.find, per_hour=chosen.per_hour, failures=chosen.stop_after_failures, clock=self._clock)
+
+    def _handover(self, goals, evidence):
+        from ..context.inventory import LISTED
+        from ..observation.collector import Need
+        from .decisions import DecisionDesk
+        from .handover import GuardDesk
+        from .reviewers import Nobody
+        chosen = self._stages.execution
+        return GuardDesk(goals, evidence, DecisionDesk(goals, evidence, Nobody(), clock=self._clock, tolerant=True), self._wanted(LISTED, Need),
+                         {(one.operation, one.node): one.name for one in chosen.actions}, path=chosen.socket, clock=self._clock)
+
+    def _executing(self, execution, desk, evaluation, units, operators, again):
+        """Return the stage that carries out a suggestion, or that hands it over."""
+        if not self._direct:
+            from .handover import GuardStage
+            execution.join(desk)
+            return GuardStage(execution, units)
+        from .execution import DirectExecution
+        stage = DirectExecution(execution, desk, evaluation, units, {c.name: c.origin for c in self._controllers},
+                                timeout=self._stages.execution.timeout, clock=self._clock, log=self._log, again=again)
+        for action in ("stop", "resume", "executions"):
+            operators.offer(action, getattr(stage, action))
+        return stage
+
     def _wanted(self, listed, need):
         """Return what a goal at each node looks at: the listing, and every described metric."""
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, wake):
+    def _cycle(self, goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, execution, wake, again):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
         review, stages, more, desk = self._settings.review, [], {}, None
@@ -436,6 +490,8 @@ class Experiment:
             stages.append(self._review_stage(goals, evidence, assurance, signed))
         if self._stages.governance.enabled:
             stages.append(self._governance(signed))
+        if execution:
+            stages.append(self._executing(execution, desk, evaluation, units, operators, again))
         if evaluation:
             from .evaluation import EvaluationStage
             stages.append(EvaluationStage(evaluation, units))
@@ -477,7 +533,7 @@ class Experiment:
     def _planning(self, desk, operators, models, wake):
         from ..reasoning.planning import ManualPlanning, ModelPlanning, Planning, RulePlanning, Suggestions
         chosen = self._stages.planning
-        strategy = (ModelPlanning(models.stage("planning", chosen.model)) if chosen.mode == "llm"
+        strategy = (ModelPlanning(models.stage("planning", chosen.model), direct=self._direct) if chosen.mode == "llm"
                     else {"deterministic": RulePlanning, "manual": ManualPlanning}[chosen.mode]())
         asked = Suggestions(desk, wake)
         operators.offer("suggest", asked.suggest)
@@ -519,7 +575,7 @@ class Experiment:
                            goals, context, evidence, clock=self._clock)
 
     def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, predictions=None, skills=None,
-              correlation=None, evaluation=None, journal=None):
+              correlation=None, evaluation=None, journal=None, execution=None):
         from ..context.inventory import LISTED
         from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
@@ -543,7 +599,7 @@ class Experiment:
                 operators.offer("use", skills.use(wake))
         if evaluation:
             evaluation.join(lambda view: loop.wake(view))
-            for action in ("applied", "outcomes", "evaluate", "stop"):
+            for action in ("applied", "outcomes", "evaluate", *(() if self._direct else ("stop",))):    # the execution stage has a stop of its own
                 operators.offer(action, getattr(evaluation, action))
             if evaluation.learning:
                 operators.offer("proposals", evaluation.learning.proposals)
@@ -552,7 +608,7 @@ class Experiment:
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, observer=reasoner,
-            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, wake), journal=journal,
+            cycle=self._cycle(goals, context, evidence, operators, reasoner, models, memory, predictions, assurance, before, evaluation, execution, wake, lambda: loop.again()), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

@@ -23,55 +23,32 @@ MAX_LINE = 1024
 MAX_LIFETIME = 3600
 
 
-class ActionDesk:
+class RequestDesk:
     """The requests of one session. A restart forgets them, so none can be confirmed."""
 
-    def __init__(self, book, collector, desk, needs, offers, *, path=None, lifetime=300, clock):
-        _require(_number(lifetime) and 0 < lifetime <= MAX_LIFETIME, "invalid lifetime")
+    def __init__(self, book, collector, desk, needs, *, path, clock):
         _require(path is None or type(path) is str and os.path.isabs(path)
                  and len(os.fsencode(path)) <= 100, "invalid socket path")
-        _require(type(offers) is dict and 0 < len(offers) <= LIMIT
-                 and offers.keys() <= needs.keys(), "invalid actions")
-        for offer in offers.values():
-            _require(type(offer) is dict and offer.keys() == {"action", "parameters", "expect"}
-                     and type(offer["parameters"]) is dict and type(offer["expect"]) is list
-                     and offer["expect"], "invalid action")
-            _identifier(offer["action"])
-            _digest(offer)  # only plain finite values
         self._book, self._collector, self._desk = book, collector, desk
-        self._needs, self._offers = needs, offers
-        self._path, self._lifetime, self._clock = path, lifetime, clock
+        self._needs, self._path, self._clock = needs, path, clock
         self._requests = {}  # goal: its latest request
 
     def status(self):
         now = self._clock()
         return {"open": sum(now < r["expires_at"] for r in self._requests.values())}
 
-    def offer(self, review, decision, record):
-        """Return the request for an admitted review, or None. One per goal revision at a time."""
-        if decision != "review" or not record or record["verdict"] != "admit":
-            return None
-        candidate, now = record["candidate"], self._clock()
-        offer = self._offers.get(candidate["resource"])
-        if offer is None:
-            return None
-        known = self._requests.get(review.goal)
-        if known and known["revision"] == review.revision and now < known["expires_at"]:
-            return known
-        try:
-            ends = self._book.inspect(review.goal).goal.expires_at.timestamp()
-        except (OSError, ValueError):
-            return None  # the next review tries again
-        found = {"schema": REQUEST, "goal": review.goal, "revision": review.revision,
+    def _written(self, goal, revision, candidate, offer, ends):
+        """Keep the request for one decision in place of the last one, and return it."""
+        found = {"schema": REQUEST, "goal": goal, "revision": revision,
                  "decision": candidate["id"], "evidence": candidate["evidence"],
                  "environment_type": candidate["environment_type"],
                  "environment_id": candidate["environment_id"],
-                 "resource": candidate["resource"], **offer, "created_at": now,
-                 "expires_at": min(now + self._lifetime, ends)}
-        self._requests.pop(review.goal, None)
+                 "resource": candidate["resource"], **offer, "created_at": self._clock(),
+                 "expires_at": ends}
+        self._requests.pop(goal, None)
         while len(self._requests) >= LIMIT:
             del self._requests[next(iter(self._requests))]
-        self._requests[review.goal] = found = found | {"id": _digest(found)}
+        self._requests[goal] = found = found | {"id": _digest(found)}
         return found
 
     def confirm(self, key):
@@ -115,3 +92,37 @@ class ActionDesk:
                                                    backlog=4):
             os.chmod(self._path, 0o600)
             yield
+
+
+class ActionDesk(RequestDesk):
+    """Offers the one configured action of a resource after an admitted review."""
+
+    def __init__(self, book, collector, desk, needs, offers, *, path=None, lifetime=300, clock):
+        _require(_number(lifetime) and 0 < lifetime <= MAX_LIFETIME, "invalid lifetime")
+        super().__init__(book, collector, desk, needs, path=path, clock=clock)
+        _require(type(offers) is dict and 0 < len(offers) <= LIMIT
+                 and offers.keys() <= needs.keys(), "invalid actions")
+        for offer in offers.values():
+            _require(type(offer) is dict and offer.keys() == {"action", "parameters", "expect"}
+                     and type(offer["parameters"]) is dict and type(offer["expect"]) is list
+                     and offer["expect"], "invalid action")
+            _identifier(offer["action"])
+            _digest(offer)  # only plain finite values
+        self._offers, self._lifetime = offers, lifetime
+
+    def offer(self, review, decision, record):
+        """Return the request for an admitted review, or None. One per goal revision at a time."""
+        if decision != "review" or not record or record["verdict"] != "admit":
+            return None
+        candidate, now = record["candidate"], self._clock()
+        offer = self._offers.get(candidate["resource"])
+        if offer is None:
+            return None
+        known = self._requests.get(review.goal)
+        if known and known["revision"] == review.revision and now < known["expires_at"]:
+            return known
+        try:
+            ends = self._book.inspect(review.goal).goal.expires_at.timestamp()
+        except (OSError, ValueError):
+            return None  # the next review tries again
+        return self._written(review.goal, review.revision, candidate, offer, min(now + self._lifetime, ends))

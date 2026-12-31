@@ -3,7 +3,7 @@
 The controller speaks JSON-RPC in single HTTP POST requests to /mcp/message, without
 sessions or streaming. It is not a standard MCP transport, so this is not a general
 MCP client. The source only calls the generated `{app}_get_measurements` tool. The two
-functions are also used by context.tool_executor, which has its own checks.
+functions are also used by context.tool_executor and runtime.execution, which have their own checks.
 """
 
 import time
@@ -16,9 +16,9 @@ SERVER = {"name": "aic-controller", "version": "1.0.0"}
 PATH = "/mcp/message"
 
 
-async def call(transport, number, method, params):
-    """Return the result of one JSON-RPC request."""
-    reply = await transport.request(
+async def call(transport, number, method, params, *, once=False):
+    """Return the result of one JSON-RPC request. once is for what must never be sent again."""
+    reply = await (transport.once if once else transport.request)(
         PATH, {"jsonrpc": "2.0", "id": number, "method": method, "params": params})
     _require(set(reply) == {"jsonrpc", "id", "result"} and reply["jsonrpc"] == "2.0"
              and type(reply["id"]) is int and reply["id"] == number, "unexpected reply")
