@@ -44,7 +44,8 @@ look at values with the app's tools. Those have no unit and no time, are often `
 reads each message only once, and never count as evidence.
 
 Then set the address and the name of your model. If it needs a
-key, add `api_key_env: MODEL_KEY` below the model and a line `MODEL_KEY=...` to `keys.env`. Then check
+key, add `api_key_env: MODEL_KEY` below the model and a line `MODEL_KEY=...` to `keys.env`. The address
+must then start with `https://`, because a key needs https, or an endpoint on this machine. Then check
 the file, start the service and ask how it is:
 
 ```sh
@@ -71,7 +72,9 @@ The answer has `"state": "active"`. The model chooses read-only tools, reads the
 does so again every minute. `--status` shows the last answers. Stop with `aic down`, which keeps the
 stored state.
 
-If your request does not name one node clearly, you get a question back and no goal is made.
+If your request does not name a node, the model may propose one. The goal is then only a draft with the
+note `check-target`, and you activate it. If the request is not clear, you get a question back and no
+goal is made.
 
 ## What happens in one review
 
@@ -147,7 +150,7 @@ connection and one budget.
 ```yaml
 models:
   default:
-    endpoint: "http://model:8080/v1/chat/completions"
+    endpoint: "https://models.example.com/v1/chat/completions"
     model: example-model
     api_key_env: MODEL_KEY
     timeout: 15

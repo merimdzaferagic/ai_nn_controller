@@ -65,7 +65,14 @@ def test_every_stage_has_a_row_with_the_ways_that_exist():
 def test_every_snippet_is_a_valid_change_of_an_example(at):
     snippet = yaml.safe_load(blocks("yaml")[at])
     base = yaml.safe_load((SERVICE / ("config/minimal.yaml" if "controllers" in snippet else "experiments/full.yaml")).read_text())
-    Experiment(resolve.settings(laid(base, snippet)), env=ENV | {"MODEL_KEY": "x"}).plan()
+    found, stored = laid(base, snippet), "persistence" in snippet
+    if not stored:
+        found = laid(found, {"stages": {"memory": {"backend": "memory"}}}) | {"persistence": {}}
+    found = resolve.settings(found)
+    experiment = Experiment(found, env=ENV | {"MODEL_KEY": "x"})
+    assert experiment.plan()
+    if not stored:
+        experiment.verify()    # reads the keys too
 
 
 def test_the_table_of_requests_is_complete():

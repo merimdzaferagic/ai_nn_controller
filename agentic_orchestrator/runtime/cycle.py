@@ -139,7 +139,10 @@ class Cycle:
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
-        view = self._book.inspect(review.goal)
+        try:
+            view = self._book.inspect(review.goal)
+        except (OSError, ValueError):    # the store cannot say that the goal still stands
+            return None
         return view if view.revision == review.revision and not view.terminal_reason else None
 
     async def run(self, review, decision):

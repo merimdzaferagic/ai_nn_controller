@@ -41,6 +41,9 @@ class Environment:
     name: str = option(name, "experiment")
 
 
+_NAMES = items(name, unique="", most=32)    # inside Described, name is a field
+
+
 @dataclass(frozen=True, slots=True)
 class Described:
     """What one field of the nodes means. Without a known time it is described, but never evidence."""
@@ -51,7 +54,7 @@ class Described:
     type: str = option(one_of("number", "integer", "boolean", "state"), "number")
     minimum: float | None = option(optional(number(-1e15, 1e15)), None)
     maximum: float | None = option(optional(number(-1e15, 1e15)), None)
-    states: tuple[str, ...] = option(items(name, unique="", most=32), ())
+    states: tuple[str, ...] = option(_NAMES, ())
     max_age: float = option(number(0.1, 3600), 30)
     time: str = option(one_of("unknown", "sent", "node"), "unknown")    # sent: measured anew for every message
     time_field: str | None = option(optional(text(256)), None)    # node: the fields with its own time and sample

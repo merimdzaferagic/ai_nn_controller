@@ -93,6 +93,7 @@ class Evaluation:
         self.judge, self._environment, self._setup, self.learning = judge, environment, setup, learning
         self._log, self._clock, self._open, self._seen = log, clock, OrderedDict(), {}
         self._wake = lambda view: False
+        self._judged = {}    # {trial: its judgement}, until the store has taken it
         self.failed = False
 
     def join(self, wake):
@@ -134,7 +135,7 @@ class Evaluation:
                 if trial.state == "observing" or trial.state == "waiting" and self.judge.mode != "manual":
                     try:
                         await (self._look if trial.state == "observing" else self._finish)(trial)
-                    except (OSError, ValueError):    # the store. The trial stays as it was, and the next look tries again
+                    except Exception:  # noqa: BLE001 - mostly the store. The trial stays as it was, and the next look tries again
                         failed = True
             if failed != self.failed:
                 self.failed = failed
@@ -185,11 +186,15 @@ class Evaluation:
         return doubts
 
     async def _finish(self, trial):
-        outcome, by, opinion = await self.judge.judge(trial)
-        if outcome is None:
+        found = self._judged.get(trial.id) or await self.judge.judge(trial)
+        if found[0] is None:
             self._say("waiting", trial=trial.id, check=trial.check)
             return
-        self._settled(self.book.judge(trial.id, outcome, by, opinion))
+        self._judged[trial.id] = found
+        trial = self.book.judge(trial.id, *found)
+        self._judged.pop(trial.id, None)
+        if trial.state == "judged" and not trial.said:    # otherwise a person was faster, and that is done
+            self._settled(trial)
 
     def _settled(self, trial):
         """Let the next review know, and learn from it if that is on."""
@@ -256,7 +261,8 @@ class Evaluation:
 
     async def stop(self, operator, request, mine):
         trial = self.book.cancel(self._mine(request, mine).id)
-        self._seen.pop(trial.id, None)
+        for table in (self._seen, self._judged):
+            table.pop(trial.id, None)
         return {"candidate": trial.id, "state": trial.state}
 
 

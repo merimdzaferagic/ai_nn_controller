@@ -150,8 +150,7 @@ class Coordinator:
 
     def wake(self, view):
         """Review a goal soon, also one that has ended here. Say whether the session follows it."""
-        self._resting.pop(view.goal.record_id, None)
-        if self._cycle:
+        if self._resting.pop(view.goal.record_id, None) and self._cycle:
             self._cycle.again(view.goal.record_id)
         self._track()
         return self._planner.wake(view.goal.record_id, self._clock())

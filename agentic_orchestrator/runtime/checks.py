@@ -135,9 +135,13 @@ class Checks:
             if not set(entry.nodes) <= {node for c in rows for node in c.nodes}:
                 raise Invalid(f"{where}.nodes", "names a node that is not in scope")
             known = {m.label for c in rows for m in c.metrics}
+            words = {m.label for c in rows for m in c.metrics if m.type not in ("number", "integer")}
             for name in ("when", "expect"):
-                if not {item.metric for item in getattr(entry, name)} <= known:
+                named = {item.metric for item in getattr(entry, name)}
+                if not named <= known:
                     raise Invalid(f"{where}.{name}", "names a metric that no controller describes")
+                if named & words:
+                    raise Invalid(f"{where}.{name}", "names a metric without numbers")
 
     def _check_twin(self):
         chosen = self._stages.twin

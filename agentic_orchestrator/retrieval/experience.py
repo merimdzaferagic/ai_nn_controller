@@ -209,16 +209,26 @@ class MemoryDesk:
                                  resource=view.goal.resource_id, seconds=seconds)
         return {"id": entry.id, "expires_at": entry.expires_at}
 
-    def _shown(self, operator):
+    def _shown(self, operator, mine):
+        """Return what is about the nodes of this operator, but not what belongs to a goal of somebody else."""
         places = {resource for _, resource in operator.scopes}
-        return [e for e in self._memory.entries() if e.resource is None or e.resource in places]
+
+        def own(entry):
+            if entry.goal is None or entry.origin == f"operator:{operator.name}":
+                return True
+            try:
+                mine(entry.goal)
+            except KeyError:
+                return False
+            return not entry.origin.startswith("operator:")
+        return [e for e in self._memory.entries() if (e.resource is None or e.resource in places) and own(e)]
 
     async def notes(self, operator, request, mine):
         _require(request.keys() == {"action"}, "invalid request")
-        return {"notes": [asdict(e) | {"id": e.id} for e in self._shown(operator)[:64]]}
+        return {"notes": [asdict(e) | {"id": e.id} for e in self._shown(operator, mine)[:64]]}
 
     async def forget(self, operator, request, mine):
         _require(request.keys() == {"action", "id"} and type(request["id"]) is str, "invalid request")
-        if request["id"] not in {e.id for e in self._shown(operator)} or not self._memory.revoke(request["id"]):
+        if request["id"] not in {e.id for e in self._shown(operator, mine)} or not self._memory.revoke(request["id"]):
             raise KeyError(request["id"])
         return {"id": request["id"]}
