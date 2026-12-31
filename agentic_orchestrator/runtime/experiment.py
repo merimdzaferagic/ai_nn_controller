@@ -15,6 +15,7 @@ import time
 from ..config.fields import Invalid
 from ..config.secrets import secret
 from .assembly import Assembly, Part
+from .extensions import Extensions
 
 DOMAIN = "experiment"    # what every node in scope belongs to, so a model may be told about it
 MAX_VIEW = 16384
@@ -26,16 +27,16 @@ _NEEDS = {name: ("reasoner",) for name in (
 _NEEDS |= {"learning": ("evaluation",)}
 # With one of these a goal can become part of a decision about an action.
 _MORE_THAN_WATCHING = "planning", "twin", "assurance", "governance"
-_READY = {"planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
+_READY = {"memory": (), "planning": ("llm", "deterministic", "manual"), "intent": ("llm", "deterministic", "manual"), "tools": ("llm", "deterministic", "manual"),
           "reasoner": ("deterministic", "llm"), "assurance": ("deterministic",)}
 
 
 class Experiment:
     """Plans the parts at once, builds them with build(), and gives a running Assembly."""
 
-    def __init__(self, settings, *, env=None, clock=time.time, log=None):
+    def __init__(self, settings, *, env=None, clock=time.time, log=None, extensions=Extensions()):
         self._settings, self._env, self._clock = settings, env, clock
-        self._log = log or (lambda line: None)
+        self._log, self._extensions = log or (lambda line: None), extensions
         self._controllers = tuple(c for c in settings.controllers if c.enabled)
         self._stages = settings.stages
         self._check()
@@ -105,8 +106,10 @@ class Experiment:
                                 (settings.operators, "at least one operator")):
                 if not given:
                     raise Invalid(f"stages.{stage}.enabled", f"needs {what}")
-            if getattr(self._stages, stage).mode not in _READY.get(stage, ()):
-                raise Invalid(f"stages.{stage}.mode", "this way is not available")
+            mode = getattr(getattr(self._stages, stage), "mode", None)
+            if stage not in _READY or mode is not None and mode not in _READY[stage]:
+                raise Invalid(f"stages.{stage}.{'enabled' if mode is None else 'mode'}", "this way is not available")
+        self._check_stores()
         if settings.operators and not self._controllers:
             raise Invalid("operators", "need at least one enabled controller")
         if self._stages.reasoner.enabled and settings.review.freshness <= settings.context.every:
@@ -127,6 +130,22 @@ class Experiment:
             raise Invalid("stages.tools.mode", "needs stages.reasoner.mode: llm")
         if mode == "llm" and not self._settings.model(reasoner.model).tool_calls:
             raise Invalid("stages.tools.mode", "llm needs a model with tool_calls: true")
+
+    def _check_stores(self):
+        """A directory that nothing would use is a mistake, and so is a missing one."""
+        kept, memory = self._settings.persistence, self._stages.memory
+        if kept.context and not (self._controllers and self._settings.context.history):
+            raise Invalid("persistence.context", "needs a controller and context.history above 0")
+        if kept.journal and not self._stages.reasoner.enabled:
+            raise Invalid("persistence.journal", "needs stages.reasoner")
+        if memory.enabled and memory.backend not in ("memory", "file", *self._extensions.memory):
+            raise Invalid("stages.memory.backend", "no such backend")
+        if bool(kept.memory) is not (memory.enabled and memory.backend == "file"):
+            raise Invalid("persistence.memory", "needed for stages.memory with backend: file, and only for it")
+        nodes = {node for c in self._controllers for node in c.nodes}
+        for at, note in enumerate(memory.notes if memory.enabled else ()):
+            if not set(note.nodes) <= nodes:
+                raise Invalid(f"stages.memory.notes[{at}].nodes", "names a node that is not in scope")
 
     def _check_planning(self):
         """Every entry must be about something in scope that is described."""
@@ -175,18 +194,24 @@ class Experiment:
         manual = tools if stages.tools.mode == "manual" else ()
         if tools:
             parts.append(Part("tools", self._tools, ("context",)))
+        memory = ("memory",) if stages.memory.enabled else ()
+        if memory:
+            parts.append(Part("memory", self._memory))
         if settings.operators:
-            needs = ("context", *(("models",) if self._uses_model("intent") else ())) if stages.intent.enabled else ()
-            parts.append(Part("operators", self._intake, ("goals", *needs, *manual), listen=lambda intake: intake.listen()))
+            asks = ("models",) if self._uses_model("intent") else ()
+            parts.append(Part("operators", self._intake, ("goals", "context", *asks, *manual, *memory), listen=lambda intake: intake.listen()))
         if stages.reasoner.enabled:
-            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools))
+            own = (*(models if self._uses_model("reasoner") else ()), *(() if manual else tools), *memory)
             parts.append(Part("reasoner", self._reasoner, ("goals", "context", "readings", "evidence", *own),
                               run=lambda reasoner: reasoner.run()))
         if stages.assurance.enabled:
             parts.append(Part("assurance", self._assurance))
         if stages.reasoner.enabled:
             more = tuple(name for name in ("assurance",) if getattr(stages, name).enabled)
-            asks = models if self._uses_model("planning") else ()
+            asks = (*(models if self._uses_model("planning") else ()), *memory)
+            if settings.persistence.journal:
+                parts.append(Part("journal", self._journal))
+                more += ("journal",)
             parts.append(Part("loop", self._loop, ("goals", "context", "evidence", "operators", "reasoner", *asks, *more),
                               run=lambda loop: loop.run()))
         return parts
@@ -238,10 +263,44 @@ class Experiment:
         chosen = self._stages.tools
         return McpToolExecutor(ToolCatalogue(context, self._controllers, chosen), chosen, clock=self._clock)
 
-    def _intake(self, goals, context=None, models=None, tools=None):
+    def _intake(self, goals, context, models=None, tools=None, memory=None):
+        from ..context.overview import ContextOverview
         from ..goal_lifecycle.operator_intake import OperatorIntake
         desk = self._desk(context, models) if self._stages.intent.enabled else None
-        return OperatorIntake(goals, self._found, self._now, log=self._log, intent=desk, tools=tools)
+        intake = OperatorIntake(goals, self._found, self._now, log=self._log, intent=desk, tools=tools)
+        intake.offer("context", ContextOverview(context).answer)
+        if memory:
+            from ..retrieval.experience import MemoryDesk
+            desk = MemoryDesk(memory.experience)
+            for action in ("note", "notes", "forget"):
+                intake.offer(action, getattr(desk, action))
+        return intake
+
+    def _memory(self):
+        """Open what is remembered, and add the notes of the file."""
+        from ..retrieval.experience import NAMESPACE, ExperienceMemory, Recollection, Refused
+        chosen, directory, store = self._stages.memory, self._settings.persistence.memory, None
+        if directory:
+            from ..context.storage import FileContextStore
+            store = FileContextStore(directory, name="memory.json", namespace=NAMESPACE)
+        elif chosen.backend in self._extensions.memory:
+            store = self._extensions.memory[chosen.backend](chosen)
+        memory = ExperienceMemory(self._place, store, clock=self._clock, entries=chosen.entries, lifetime=chosen.lifetime)
+        places = {node: resource for _, node, resource in self._nodes()}
+        for at, note in enumerate(chosen.notes):
+            for resource in [places[node] for node in note.nodes] or [None]:
+                try:
+                    memory.put(note.name, note.version, "note", note.text, note.origin, resource=resource, until=note.until)
+                except Refused:
+                    raise Invalid(f"stages.memory.notes[{at}].version", "was stored with another text, so it needs a new version") from None
+        return Recollection(memory, log=self._log, clock=self._clock)
+
+    def _journal(self):
+        from ..goal_lifecycle.storage import FileStore
+        from ..retrieval.journal import NAMESPACE, Journal
+        from .feedback import Feedback
+        directory = self._settings.persistence.journal
+        return Feedback(Journal(FileStore(directory, name="journal.json", namespace=NAMESPACE), clock=self._clock), clock=self._clock)
 
     def _desk(self, context, models):
         from ..goal_lifecycle.intent import Defaults, DeterministicIntent, IntentDesk, ManualIntent
@@ -278,8 +337,15 @@ class Experiment:
             "name": c.name, "origin": c.origin, "nodes": list(c.nodes), "environment_type": kind, "environment_id": name,
             "timeout": min(limits.wait, 10), "lifetime": min(max(60, 3 * limits.every), 3600)}}
             for c in self._controllers], self._clock)
+        history = None
+        if limits.history:
+            from ..context.memory import ContextMemory
+            from ..context.storage import open_store
+            directory = self._settings.persistence.context
+            history = ContextMemory(self._place, directory and open_store(directory), clock=self._clock,
+                                    revisions=limits.history, keep=limits.keep)
         return NetworkContextService(
-            sources, self._meanings(), environment=self._place, clock=self._clock, log=self._log,
+            sources, self._meanings(), memory=history, environment=self._place, clock=self._clock, log=self._log,
             limits=Limits(attempts=limits.attempts, wait=limits.wait, every=limits.every,
                           retry=min(2, limits.every), most=max(300, limits.every), remember=limits.freshness))
 
@@ -315,12 +381,14 @@ class Experiment:
                 router.stage(name, getattr(self._stages, name).model)
         return router
 
-    def _reasoning(self, goals, models, tools):
+    def _reasoning(self, goals, models, tools, memory):
         """Return the reasoning options and a function that adds the model to the known providers."""
         chosen = self._stages.reasoner
         if chosen.mode != "llm":
             return {"provider": {"name": "deterministic"}, "budget": {"symbolic": 64 * self._settings.budgets.reviews}}, None
         found, name = models.stage("reasoner", chosen.model), f"model-{chosen.model}"
+        if memory and found.goal_text:
+            found.client.remember(lambda request: memory.tell(goals.inspect(request.view.goal).goal))
         provider, timeout, allowance = found.client, found.model.timeout, asdict(found.allowance)
         if tools is not None:
             from ..reasoning.providers.tool_provider import ToolProvider
@@ -349,12 +417,12 @@ class Experiment:
             return places.get(now.goal.resource_id) if stands else None
         return subject
 
-    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None):
+    def _reasoner(self, goals, context, readings, evidence, models=None, tools=None, memory=None):
         from ..context.builder import ContextBuilder, ViewPolicy
         from ..context.consultation import Limits
         from .context_reviews import ContextReviews
         review = self._settings.review
-        reasoning, providers = self._reasoning(goals, models, tools)
+        reasoning, providers = self._reasoning(goals, models, tools, memory)
         kinds = tuple(sorted({r.kind for c in self._controllers for r in c.relations}))
         size = {"max_bytes": MAX_VIEW, "names": True, "texts": True, "relations": kinds}
         parts = {
@@ -379,7 +447,7 @@ class Experiment:
         metrics = {c.name: tuple(need(m.label) for m in c.metrics) for c in self._controllers}
         return {resource: (need(listed), *metrics[name]) for name, _, resource in self._nodes()}
 
-    def _cycle(self, goals, context, operators, reasoner, models, wake):
+    def _cycle(self, goals, context, operators, reasoner, models, memory, wake):
         """Return the stages that follow a judgement. Only the enabled ones are built."""
         from .cycle import Cycle, Ending
         review, stages = self._settings.review, []
@@ -387,7 +455,8 @@ class Experiment:
             stages.append(self._planning(goals, context, operators, models, wake))
         units = {m.label: m.unit for c in self._controllers for m in c.metrics}
         return Cycle(goals, stages, Ending(units, review.steady if review.achieved == "stop" else None, review.repeats),
-                     mode=self._stages.reasoner.mode, answer=reasoner.answer)
+                     mode=self._stages.reasoner.mode, answer=reasoner.answer,
+                     recall=memory.tell if memory else lambda goal: [])
 
     def _planning(self, goals, context, operators, models, wake):
         from ..reasoning.candidates import CandidateDesk
@@ -402,7 +471,7 @@ class Experiment:
         operators.offer("suggestions", asked.suggestions)
         return Planning(desk, strategy)
 
-    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None):
+    def _loop(self, goals, context, evidence, operators, reasoner, models=None, assurance=None, memory=None, journal=None):
         from ..context.inventory import LISTED
         from ..goal_lifecycle.operator_intake import Refused
         from ..observation.collector import Need
@@ -423,7 +492,7 @@ class Experiment:
         loop = Coordinator(
             goals, evidence, reasoner, self._wanted(LISTED, Need),
             policies=self._policies(), clock=self._clock, log=self._log, assurance=assurance, observer=reasoner,
-            cycle=self._cycle(goals, context, operators, reasoner, models, wake),
+            cycle=self._cycle(goals, context, operators, reasoner, models, memory, wake), journal=journal,
             limits=Limits(timeout=review.timeout, retry=review.retry, retries=review.retries,
                           reviews=self._settings.budgets.reviews))
         return loop

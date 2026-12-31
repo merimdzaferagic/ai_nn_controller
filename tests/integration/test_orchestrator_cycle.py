@@ -36,7 +36,7 @@ def planner(plan):
     return lambda message: plan(json.loads(message["messages"][1]["content"])) if is_plan(message) else advice(message)
 
 
-def session(tmp_path, check, *, stages=None, answer=None, lab=None, text="Raise the gain", limits=(), goal=True, log=None, **changes):
+def session(tmp_path, check, *, stages=None, answer=None, lab=None, text="Raise the gain", limits=(), goal=True, log=None, extensions=None, **changes):
     """Run until check(parts, lab, model) returns. Return (results, model)."""
     async def go():
         lab_ = lab or Lab()
@@ -48,7 +48,7 @@ def session(tmp_path, check, *, stages=None, answer=None, lab=None, text="Raise 
             for one in doc["models"].values():
                 one.setdefault("endpoint", model.endpoint)
             doc["stages"] = {"reasoner": RULE, "planning": {**RULE, "operations": [TUNE]}, **(stages or {})}
-            parts = Experiment(resolve.settings(doc), log=log).build()
+            parts = Experiment(resolve.settings(doc), log=log, **({"extensions": extensions} if extensions else {})).build()
 
             async def ready():
                 if goal:

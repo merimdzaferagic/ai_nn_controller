@@ -5,6 +5,7 @@ All optional stages are off. A stage says how its decision is made: "llm" asks a
 """
 
 from dataclasses import dataclass, fields
+from datetime import datetime, timezone
 
 from .fields import (count, Data, data, exactly, flag, Invalid, items, matching, name, node, number, one_of,
                      option, optional, part, path, table, text)
@@ -19,6 +20,8 @@ _VARIABLE = matching(r"[A-Za-z_][A-Za-z0-9_]{0,127}", "the name of an environmen
 _DIGEST = matching(r"[0-9a-f]{64}", "a SHA-256 in lower case")
 _MODEL = matching(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", "the name of a model")
 _TOOLS = "read", "inspection"
+_NAME = name    # for classes that have a field with this name
+_MOMENT = matching(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", 'a time such as "2030-01-31T12:00:00Z"')
 
 
 def _sources(place, *values, needed):
@@ -157,6 +160,8 @@ class Context:
     wait: float = option(number(0.05, 120), 30)
     attempts: int = option(count(1, 100), 20)
     freshness: float = option(number(1, 86400), 900)    # how long an unreachable part stays known
+    history: int = option(count(0, 64), 0)    # how many earlier states of the network are kept. 0: none
+    keep: float = option(number(1, 366 * 86400), 30 * 86400)
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,14 +356,36 @@ class Governance:
 
 
 @dataclass(frozen=True, slots=True)
+class Note:
+    """Something that a person knows. A higher version takes the place of an earlier one."""
+
+    name: str = option(name)
+    text: str = option(text(1024))
+    origin: str = option(_NAME)    # who or what says so
+    version: int = option(count(1, 10**6), 1)
+    nodes: tuple[str, ...] = option(items(node, unique="", most=64), ())    # empty: about everything
+    expires: str | None = option(optional(_MOMENT), None)    # null: after the lifetime below
+
+    @property
+    def until(self):
+        return self.expires and datetime.strptime(self.expires, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+    def __post_init__(self):
+        try:
+            self.until
+        except ValueError:
+            raise Invalid("expires", "is no real time") from None
+
+
+@dataclass(frozen=True, slots=True)
 class Memory:
     """Earlier results for the next review. They are history and never evidence."""
 
     enabled: bool = option(flag, False)
-    backend: str = option(one_of("memory", "file"), "memory")
+    backend: str = option(name, "memory")    # memory, file, or one that trusted code has added
     entries: int = option(count(1, 1024), 64)
     lifetime: float = option(number(1, 366 * 86400), 30 * 86400)
-    notes: Data = option(data(list), Data("[]"))
+    notes: tuple[Note, ...] = option(items(part(Note)), ())
 
 
 @dataclass(frozen=True, slots=True)

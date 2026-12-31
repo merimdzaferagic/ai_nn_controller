@@ -74,7 +74,9 @@ class Turn:
                      "rationale": self.answer.rationale, "uncertainty": self.answer.uncertainty} if self.answer else {})}
         if words:
             found["goal"] = {"objective": self.goal.objective, "constraints": list(self.goal.constraints)}
-        return found | ({"earlier": list(self.earlier)} if self.earlier else {})
+            if self.earlier:
+                found["earlier"] = list(self.earlier)
+        return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +103,9 @@ class Result:
 class Cycle:
     """The stages of one session, in their order. answer(review) returns the response of the reasoner."""
 
-    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None):
+    def __init__(self, book, stages, ending, *, mode, answer=lambda review: None, recall=lambda goal: []):
         self._book, self.stages, self._ending = book, tuple(stages), ending
-        self._mode, self._answer = mode, answer
+        self._mode, self._answer, self._recall = mode, answer, recall
         self._held, self._same = OrderedDict(), OrderedDict()
 
     def _stands(self, review):
@@ -114,7 +116,7 @@ class Cycle:
         """Return what came of all stages for one judgement."""
         view = self._stands(review)
         done = [("reasoning", self._mode, Outcome(decision))]
-        turn = Turn(review, view, decision, self._answer(review))
+        turn = Turn(review, view, decision, self._answer(review), earlier=self._recall(view.goal) if view and self.stages else [])
         for stage in self.stages if view else ():
             outcome = await self._one(stage, turn)
             if self._stands(review) is None:    # what was found is about something that is over

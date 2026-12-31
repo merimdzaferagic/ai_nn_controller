@@ -27,6 +27,8 @@ services:
       # Used only if the file names these directories under persistence.
       - goals:/state
       - journal:/journal
+      - context:/context
+      - memory:/memory
 networks:
   controllers:
     name: ${AGENTIC_CONTROLLER_NETWORK:?set it to the network of the controllers}
@@ -34,3 +36,5 @@ networks:
 volumes:
   goals:
   journal:
+  context:
+  memory:

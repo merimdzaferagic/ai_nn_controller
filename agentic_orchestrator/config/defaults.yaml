@@ -66,6 +66,8 @@ context:                # discovery of nodes, apps, tools and metrics
   wait: 30              # seconds for one look
   attempts: 20          # failures in a row before it gives up
   freshness: 900        # seconds that an unreachable part stays known
+  history: 0            # how many earlier states of the network are kept. 0: none
+  keep: 2592000         # seconds
 
 review:                 # one look at one goal
   interval: 60          # seconds between two reviews of a goal
@@ -136,7 +138,7 @@ stages:
     policies: []
   memory:               # earlier results for the next review
     enabled: false
-    backend: memory     # or file
+    backend: memory     # or file, which needs persistence.memory
     entries: 64
     lifetime: 2592000
     notes: []

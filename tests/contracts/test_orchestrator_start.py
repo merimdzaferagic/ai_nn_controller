@@ -49,7 +49,7 @@ def test_a_check_shows_what_would_run_and_starts_nothing(tmp_path):
     found = json.loads(done.stdout)
     assert found["valid"] is True and found["enabled"] is True and found["profile"] == "none"
     assert found["parts"] == [["goals", []], ["context", []], ["readings", ["context"]], ["evidence", ["context", "readings"]],
-                              ["operators", ["goals"]], ["reasoner", ["goals", "context", "readings", "evidence"]], ["loop", ["goals", "context", "evidence", "operators", "reasoner"]]]
+                              ["operators", ["goals", "context"]], ["reasoner", ["goals", "context", "readings", "evidence"]], ["loop", ["goals", "context", "evidence", "operators", "reasoner"]]]
     assert found["stages"] == {"reasoner": {"mode": "deterministic"}} and found["models"] == {}
     assert found["controllers"] == {"lab": {"origin": "http://127.0.0.1:1", "nodes": ["3", "8"]}}
     assert found["settings"]["review"]["interval"] == 1
@@ -138,7 +138,7 @@ def test_the_overlay_starts_from_the_closed_base_and_opens_only_one_network():
     assert not {"ports", "privileged", "user", "cap_add", "command"} & service.keys()
     text = (SERVICE / "compose.experiment.yaml").read_text()
     assert "docker.sock" not in text and "KEY=" not in text and "TOKEN=" not in text
-    assert [v.split(":")[-1] if v.endswith("ro") else v for v in service["volumes"]] == ["ro", "goals:/state", "journal:/journal"]
+    assert [v.split(":")[-1] if v.endswith("ro") else v for v in service["volumes"]] == ["ro", "goals:/state", "journal:/journal", "context:/context", "memory:/memory"]
     base = yaml.safe_load((SERVICE / "compose.yaml").read_text())["services"]["agentic_orchestrator"]
     assert base["network_mode"] == "none" and base["environment"] == {"AGENTIC_ORCHESTRATOR_ENABLED": "${AGENTIC_ORCHESTRATOR_ENABLED-false}"}
 

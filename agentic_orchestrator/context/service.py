@@ -83,6 +83,11 @@ class NetworkContextService:
     def environment(self):
         return self._environment
 
+    @property
+    def history(self):
+        """The ContextMemory, or None if no history is kept."""
+        return self._memory
+
     def now(self):
         """Return the time on the clock that every validity in the context refers to."""
         return self._clock()
