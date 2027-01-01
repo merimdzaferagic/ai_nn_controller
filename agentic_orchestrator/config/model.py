@@ -141,6 +141,7 @@ class Model:
     provider: str = option(one_of("chat-completions"), "chat-completions")
     api_key_file: str | None = option(optional(path), None, secret=True)
     api_key_env: str | None = option(optional(_VARIABLE), None, secret=True)
+    proxy_env: str | None = option(optional(_VARIABLE), None, secret=True)
     input_price: float = option(number(0, 10**6), 0)
     output_price: float = option(number(0, 10**6), 0)
     output: str = option(one_of("json_schema", "json_object", "text"), "json_schema")

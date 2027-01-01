@@ -90,14 +90,17 @@ class Transport:
             lines.append(f"Authorization: Bearer {token}")
         return lines
 
+    async def _connect(self):
+        return await asyncio.open_connection(
+            self._host, self._port, limit=MAX_HEADER, ssl=self._scheme == "https" or None)
+
     async def _exchange(self, path, message):
         body = b"" if message is None else json.dumps(message).encode()
         lines = [f"{'GET' if message is None else 'POST'} {path} HTTP/1.1", *self._headers()]
         if message is not None:
             lines += ["Content-Type: application/json", f"Content-Length: {len(body)}"]
         try:
-            reader, writer = await asyncio.open_connection(
-                self._host, self._port, limit=MAX_HEADER, ssl=self._scheme == "https" or None)
+            reader, writer = await self._connect()
         except OSError:
             raise Refused("connection", sent=False) from None
         try:
