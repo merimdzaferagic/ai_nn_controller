@@ -227,8 +227,15 @@ decides whether to call.
 
 **What it may do.** It calls only operations that you list under `planning.operations`, at the listed
 nodes, with values inside `limits`. Every input needs a limit, or a fixed value in `values`. The
-operation must be one that the app offers with `@agent_controlled`. It never sends a direct command such
-as `set_gain`, because that would pass by the logic of the app. `--check` prints all that may be carried out.
+operation must be one that the app offers with `@agent_controlled`. `--check` prints all that may be
+carried out.
+
+**Direct commands.** With `commands: true` it also calls the listed commands of an app, such as `set_gain`
+for `SET_GAIN`. List them under `planning.operations` like an operation, with a limit for every input. A
+command goes through the same checks of the controller, but it passes by the logic that you wrote into
+an `@agent_controlled` function. So look at these checks first: without a `@command_validator` for the
+command any value passes, the policy blocks nothing by default, and the default arbitration lets
+everything through. If a check refuses a command, it counts as a failure, and `executions` shows why.
 
 **What comes first.** Your twin, assurance and governance stay optional. Those that are on must let the
 suggestion through. A refusal counts here even with `refusal: mark`. What you hand in with `suggest` goes the same way. With `governance.mode: manual` you approve each one, and the Orchestrator then
@@ -238,7 +245,7 @@ carries it out. The app, the controller's validators, policies and arbitration c
 
 | `reason` | What happened | What to do |
 |---|---|---|
-| `failures` | an operation failed, was refused by the app, or no reading shows what came of it | look at `outcomes`, then `resume` |
+| `failures` | an operation failed, was refused by the app or the controller, or no reading shows what came of it | look at `outcomes`, then `resume` |
 | `unknown-answer` | nobody knows whether the call arrived. It is never sent again | look at the node, then `resume` |
 | `stopped` | an operator said `{"action": "stop"}` | `resume` |
 | `too-often` | the limit per hour is reached | nothing, it goes on later |
@@ -246,7 +253,7 @@ carries it out. The app, the controller's validators, policies and arbitration c
 | `goal-holds` | the measurable limits of the goal already hold | nothing |
 | `still-holds` | the same was just done, it worked, and the values are still as expected | nothing |
 | `not-admitted` | the assurance did not agree | look at the reason, or do it yourself |
-| `not-an-operation`, `no-limit` | it is a direct command, or an input has no limit | change the file or do it yourself |
+| `not-an-operation`, `no-limit` | it is a direct command and `commands` is off, or an input has no limit | change the file or do it yourself |
 
 `stop` works at once and also after a restart. It cannot call back what was already sent. An answer
 that says "queued" is no success. Only later readings count.

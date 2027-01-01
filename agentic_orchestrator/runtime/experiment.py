@@ -70,7 +70,7 @@ class Experiment:
         if chosen.mode == "guard":
             return {"mode": "guard", "socket": chosen.socket, "actions": {one.name: [one.operation, one.node] for one in chosen.actions}}
         nodes = {c.name: list(c.nodes) for c in self._controllers}
-        return {"mode": "direct", "per_hour": chosen.per_hour, "stop_after_failures": chosen.stop_after_failures, "operations": [
+        return {"mode": "direct", "per_hour": chosen.per_hour, "stop_after_failures": chosen.stop_after_failures, "commands": chosen.commands, "operations": [
             {"operation": f"{o.app}_{o.operation}", "nodes": list(o.nodes) or sorted({n for c, own in nodes.items() if o.controller in (None, c) for n in own}, key=int),
              "limits": {limit.name: list(limit.choices) or [limit.low, limit.high] for limit in o.limits}} for o in listed]}
 
@@ -457,7 +457,7 @@ class Experiment:
             return GuardStage(execution, units)
         from .execution import DirectExecution
         stage = DirectExecution(execution, desk, evaluation, units, {c.name: c.origin for c in self._controllers},
-                                timeout=self._stages.execution.timeout, clock=self._clock, log=self._log, again=again)
+                                timeout=self._stages.execution.timeout, commands=self._stages.execution.commands, clock=self._clock, log=self._log, again=again)
         for action in ("stop", "resume", "executions"):
             operators.offer(action, getattr(stage, action))
         return stage

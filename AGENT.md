@@ -69,8 +69,9 @@ options. Each is off until its own configuration names it. The
 The separate [guard](agentic_orchestrator/GUARDED.md) can ask an app to act. It calls one named
 app operation after an operator's approval. The Orchestrator may call an app operation itself only if
 the operator sets `execution.mode: direct`, and only for the operations, nodes and limits listed in
-that file. In every other case never let the service call an app. Never let a model, a skill or a twin
-call an app, and never let any of them or the service send a command. Read
+that file. With `execution.commands: true` this also applies to the app's listed commands. In every
+other case never let the service call an app or send a command. Never let a model, a skill or a twin
+call an app or send a command. Read
 [Before you connect real equipment](agentic_orchestrator/GUARDED.md#before-you-connect-real-equipment)
 before you name your own app in the guard's configuration.
 

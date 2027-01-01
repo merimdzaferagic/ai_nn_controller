@@ -2,7 +2,7 @@
 
 It exists only with stages.execution.mode: direct in the operator's file. It calls a listed operation
 of an app, for listed nodes, with values inside the limits of the file. The controller and the app
-check the call like any other one.
+check the call like any other one. A direct command is only sent with execution.commands: true.
 
     note it down -> start the observation -> call once -> note the answer
 
@@ -158,10 +158,11 @@ class DirectExecution(Stage):
 
     name, mode = "execution", "direct"
 
-    def __init__(self, book, desk, evaluation, units, origins, *, timeout, clock=time.time, log=lambda line: None, again=lambda: None):
+    def __init__(self, book, desk, evaluation, units, origins, *, timeout, commands=False, clock=time.time, log=lambda line: None, again=lambda: None):
         self._book, self._desk, self._evaluation, self._units = book, desk, evaluation, units
         self._origins, self._timeout, self._clock, self._log, self._again = origins, timeout, clock, log, again
         self.seconds = 2 * timeout + 5    # its own two limits end first
+        self._kinds = ("operation", "command") if commands else ("operation",)
         self._busy = False
 
     async def run(self, turn):
@@ -173,7 +174,7 @@ class DirectExecution(Stage):
         finally:
             self._busy = False
         turn.waits = reason in ("too-often", "observation-running", "unreachable", "goal-holds", "still-holds")
-        return Outcome(status, reason)
+        return Outcome(status, reason and reason.partition(":")[0])
 
     async def _run(self, turn, one):
         # A person may weigh a refusal that is only written beside a suggestion. Here it always counts.
@@ -206,14 +207,16 @@ class DirectExecution(Stage):
         arguments = {**one.values, NODE: node, **{name: filled[name] for name in one.open}}
         state, reason, receipt = "unknown", "interrupted", None
         try:
-            state, reason, receipt = await self._send(transport, one.operation, arguments)
+            state, reason, receipt = await self._send(transport, one, arguments)
         finally:    # also if the service is being stopped
             self._answered(turn, one, state, reason, receipt)
         return state, reason
 
     def _objection(self, one):
-        if one.kind != "operation":
-            return "not-an-operation"    # a command would pass by the app's own logic
+        if one.kind not in self._kinds:
+            return "not-an-operation"    # a command passes by the app's own logic
+        if one.kind == "command" and one.open:
+            return "no-limit"    # only an operation gives these inputs their special meaning
         reason = self._desk.objection(one)
         if reason:
             return reason
@@ -252,15 +255,17 @@ class DirectExecution(Stage):
             return "unrecorded"
         return None
 
-    async def _send(self, transport, tool, arguments):
+    async def _send(self, transport, one, arguments):
         """Call once. Return (state, reason, receipt). Whatever is not clear is unknown."""
         try:
             async with asyncio.timeout(self._timeout):
-                reply = await call(transport, 3, "tools/call", {"name": tool, "arguments": arguments}, once=True)
+                reply = await call(transport, 3, "tools/call", {"name": one.operation, "arguments": arguments}, once=True)
             part, = reply["content"]
             answer = load(part["text"], MAX_BODY)
             if answer["success"] is not True or "error" in answer["result"]:
                 return "unknown", "controller-error", None    # it may still be waiting in the app
+            if one.kind == "command":
+                return self._commanded(answer["result"])
             found, key = answer["result"]["result"], answer["result"]["request_id"]
         except Refused as no:
             return ("unknown", str(no), None) if no.sent else ("not-sent", "connection", None)
@@ -273,6 +278,18 @@ class DirectExecution(Stage):
             return "refused", "app", None
         receipt = next((r for r in (said.get("command"), said.get("receipt_id"), key) if type(r) is str and 0 < len(r) <= 128), None)
         return "accepted", None, receipt
+
+    @staticmethod
+    def _commanded(said):
+        """Read the answer to a direct command. The controller says at once if one of its checks refused it."""
+        if said["status"] == "rejected":
+            why = said.get("reason")
+            words = "".join(c if c.isprintable() else " " for c in why[:200]) if type(why) is str else ""
+            return "refused", f"rejected: {words}" if words else "rejected", None
+        key = said["receipt"]["receipt_id"]
+        if said["status"] not in ("sent", "pending") or type(key) is not str or not 0 < len(key) <= 128:
+            return "unknown", "invalid", None
+        return "accepted", None, key
 
     def _answered(self, turn, one, state, reason, receipt):
         if state != "not-sent":

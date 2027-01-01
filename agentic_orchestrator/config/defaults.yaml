@@ -180,6 +180,7 @@ stages:
     per_hour: 4         # direct: the most in one hour, also over a restart
     stop_after_failures: 1      # direct: then it waits until an operator says resume
     timeout: 30         # direct: seconds for one answer of the controller
+    commands: false     # direct: also listed commands such as set_gain, not only @agent_controlled operations
     socket: null        # guard: where it asks whether a request still stands
     actions: []         # guard: what its own file calls an operation at a node
     # - name: tune-3

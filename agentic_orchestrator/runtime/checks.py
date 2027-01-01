@@ -202,6 +202,8 @@ class Checks:
                 if getattr(chosen, name):
                     raise Invalid(f"{where}.{name}", "is only for mode: guard")
             return
+        if chosen.commands:
+            raise Invalid(f"{where}.commands", "is only for mode: direct")
         if chosen.socket is None or len(chosen.socket.encode()) > 100:
             raise Invalid(f"{where}.socket", "needed for mode: guard, with at most 100 bytes")
         if not chosen.actions:

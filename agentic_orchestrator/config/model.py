@@ -446,6 +446,7 @@ class Execution:
     per_hour: int = option(count(1, 1000), 4)
     stop_after_failures: int = option(count(1, 100), 1)
     timeout: float = option(number(0.1, 60), 30)    # for one answer
+    commands: bool = option(flag, False)    # direct: also the listed commands, which pass by the app's own logic
     socket: str | None = option(optional(path), None)    # guard: where it asks whether a request still stands
     actions: tuple[GuardedAction, ...] = option(items(part(GuardedAction), unique="name", most=64), ())
 

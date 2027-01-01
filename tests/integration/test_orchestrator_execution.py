@@ -21,6 +21,8 @@ from test_orchestrator_feedback import SECOND, ask, data, judged, on, outcomes  
 LLM = {"enabled": True, "mode": "llm"}
 ACCEPTED = {"success": True, "result": {"result": {"status": "queued", "command": "c-1"}, "request_id": "r-1"}}
 
+COMMANDED = {"success": True, "result": {"status": "sent", "command": {"command": "SET_GAIN", "payload": {}}, "receipt": {"receipt_id": "c-2", "status": "sent"}}}
+
 
 def sent(lab):
     return [(name, arguments) for name, arguments in lab.used if name.endswith(("_tune_once", "_set_gain"))]
@@ -39,7 +41,7 @@ class Acting(McpLab):
         if self.reply:
             return self.reply(self, name, arguments)
         self.values[arguments["node_id"]] = {"gain": float(arguments["gain"])}
-        return ACCEPTED
+        return COMMANDED if name.endswith("_set_gain") else ACCEPTED
 
 
 def kept(tmp_path):
@@ -109,11 +111,65 @@ def test_the_orchestrator_carries_out_a_listed_operation_and_later_readings_judg
     assert [a["state"] for a in audits] == ["sending", "accepted"] and audits[0]["values"] == {"gain": 50}
 
 
-def test_a_direct_command_is_never_sent(tmp_path):
+def test_a_direct_command_is_not_sent_unless_the_file_says_so(tmp_path):
     async def check(parts, lab, model):
         await said(parts, "held-back", "not-an-operation")
         assert not sent(lab) and any(c.get("candidate") for c in cycles(parts))    # a person can still do it
     run(tmp_path, check, stages=direct(operations=[SECOND]))
+
+
+def commands(*operations, **more):
+    return direct(operations=list(operations) or [SECOND], commands=True, **more)
+
+
+def test_a_listed_command_goes_the_same_way(tmp_path):
+    async def check(parts, lab, model):
+        found, = await judged(parts)
+        assert sent(lab) == [("Demo_set_gain", {"node_id": 3, "gain": 48})]
+        assert (found["applied"]["by"], found["applied"]["receipt"], found["outcome"]) == ("orchestrator", "c-2", "success")
+        row, = (await ask(parts, "executions"))["executions"]
+        assert (row["operation"], row["state"], row["receipt"]) == ("Demo_set_gain", "accepted", "c-2")
+    run(tmp_path, check, stages=commands())
+
+
+def test_a_command_needs_a_limit_for_every_input_too(tmp_path):
+    free = {**SECOND, "limits": {}, "values": {}, "when": []}
+
+    async def check(parts, lab, model):
+        await said(parts, "held-back", "no-limit")
+        assert not sent(lab)
+    run(tmp_path, check, stages=commands(free) | {"planning": {**LLM, "operations": [free]}},
+        answer=planner(lambda found: {"operation": "o1", "inputs": [48], "purpose": "x", "uncertainty": 0.1}))
+
+
+@pytest.mark.parametrize("answer, state, reason, noted", [
+    ({"status": "rejected", "reason": "gain is\ntoo high" + "!" * 300, "command": {}}, "refused", "rejected", "rejected: gain is too high" + "!" * 184),
+    ({"status": "rejected", "reason": None}, "refused", "rejected", "rejected"),
+    ({"error": "Controller is stopping"}, "unknown", "controller-error", "controller-error"),
+    ({"status": "odd"}, "unknown", "invalid", "invalid"), ({}, "unknown", "invalid", "invalid"), ("sent", "unknown", "invalid", "invalid")])
+def test_the_answer_to_a_command_is_read_as_the_controller_means_it(tmp_path, answer, state, reason, noted):
+    async def check(parts, lab, model):
+        await said(parts, state, reason)
+        await later(parts)
+        assert len(sent(lab)) == 1
+        found = await ask(parts, "executions")
+        assert (found["executions"][0]["state"], found["executions"][0]["reason"]) == (state, noted)
+        assert found["stopped"] == ("unknown-answer" if state == "unknown" else None)
+    run(tmp_path, check, stages=commands(), reply=lambda *_: {"success": True, "result": answer})
+
+
+def test_a_command_with_an_input_that_only_an_operation_may_have_filled_is_not_sent(tmp_path):
+    class Odd(Acting):
+        def tools(self, app):
+            found = super().tools(app)
+            kind, schema = found[f"{app}_set_gain"]
+            found[f"{app}_set_gain"] = kind, {**schema, "properties": {**schema["properties"], "action": {"type": "string"}}}
+            return found
+
+    async def check(parts, lab, model):
+        await said(parts, "held-back", "no-limit")
+        assert not sent(lab)
+    run(tmp_path, check, stages=commands(), lab=Odd())
 
 
 def test_an_input_without_a_limit_in_the_file_is_not_sent(tmp_path):
@@ -469,7 +525,7 @@ def test_a_file_that_cannot_work_is_refused(tmp_path, change, wrong):
 def test_the_check_and_the_status_show_what_may_be_carried_out(tmp_path):
     doc = settings(tmp_path, direct(per_hour=4))
     plan = Experiment(resolve.settings(doc)).plan()
-    assert plan["execution"] == {"mode": "direct", "per_hour": 4, "stop_after_failures": 1, "operations": [
+    assert plan["execution"] == {"mode": "direct", "per_hour": 4, "stop_after_failures": 1, "commands": False, "operations": [
         {"operation": "Demo_tune_once", "nodes": ["3", "8"], "limits": {"gain": [10, 60]}}]}
     experiment = Experiment(resolve.settings(doc))
     parts = experiment.build()
@@ -550,7 +606,7 @@ def test_with_the_guard_the_orchestrator_only_hands_over(tmp_path):
 
 
 @pytest.mark.parametrize("change, wrong", [
-    ({"socket": None}, "stages.execution.socket"), ({"actions": []}, "stages.execution.actions"),
+    ({"commands": True}, "stages.execution.commands"), ({"socket": None}, "stages.execution.socket"), ({"actions": []}, "stages.execution.actions"),
     ({"actions": [{"name": "a", "operation": "Demo_other", "node": 3}]}, "stages.execution.actions[0].operation"),
     ({"actions": [{"name": "a", "operation": "Demo_tune_once", "node": 5}]}, "stages.execution.actions[0].node")])
 def test_the_guard_needs_its_socket_and_the_names_of_its_actions(tmp_path, change, wrong):
