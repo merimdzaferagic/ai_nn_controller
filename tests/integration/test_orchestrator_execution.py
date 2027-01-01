@@ -154,7 +154,7 @@ def test_the_answer_to_a_command_is_read_as_the_controller_means_it(tmp_path, an
         assert len(sent(lab)) == 1
         found = await ask(parts, "executions")
         assert (found["executions"][0]["state"], found["executions"][0]["reason"]) == (state, noted)
-        assert found["stopped"] == ("unknown-answer" if state == "unknown" else None)
+        assert found["stopped"] == ("unknown-answer" if state == "unknown" else "failures")
     run(tmp_path, check, stages=commands(), reply=lambda *_: {"success": True, "result": answer})
 
 

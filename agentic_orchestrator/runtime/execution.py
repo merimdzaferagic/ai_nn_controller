@@ -142,13 +142,16 @@ class ExecutionBook:
     def show(self):
         """Return (why it is stopped or None, the entries, newest first)."""
         with self._transaction() as doc:
-            return self._stopped or doc["stopped"], doc["entries"][::-1]
+            return self._standing(doc), doc["entries"][::-1]
+
+    def _standing(self, doc):
+        """Say why nothing more is sent before an operator acts, or return None."""
+        return self._stopped or doc["stopped"] or ("failures" if self._failures(doc) >= self._most else None)
 
     def status(self):
         try:
             with self._transaction() as doc:
-                stopped = self._stopped or doc["stopped"] or ("failures" if self._failures(doc) >= self._most else None)
-                return {"mode": "direct", "stopped": stopped, "left_this_hour": self._left(doc)}
+                return {"mode": "direct", "stopped": self._standing(doc), "left_this_hour": self._left(doc)}
         except (OSError, ValueError):
             return {"mode": "direct", "stopped": "unavailable", "left_this_hour": 0}
 
