@@ -38,9 +38,9 @@ def laid(base, change):
 
 
 def rows(heading):
-    """Return the cells of the table below a heading, without its title row."""
+    """Return the cells of the first table below a heading, without its title row."""
     part = text().split(f"## {heading}\n", 1)[1].split("\n## ")[0]
-    lines = [line for line in part.splitlines() if line.startswith("|")]
+    lines = re.search(r"(?:^\|.*\n)+", part, re.M)[0].splitlines()
     return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines[2:]]
 
 
@@ -49,8 +49,8 @@ def test_every_example_file_is_named_and_runs_what_its_row_says():
     assert table.keys() == EXAMPLES
     for path, row in table.items():
         plan = Experiment(resolve.settings(yaml.safe_load((SERVICE / path).read_text())), env=ENV).plan()
-        assert set(re.findall(r"`(\w+)`", row[1])) == (set(plan["stages"]) if "all" not in row[1] else set()), path
-        assert ("all" in row[1]) is (set(plan["stages"]) == set(STAGES))
+        assert set(re.findall(r"`(\w+)`", row[1])) == (set(plan["stages"]) if "all" not in row[1] else {"execution"}), path
+        assert ("all" in row[1]) is (set(plan["stages"]) == set(STAGES) - {"execution"})
 
 
 def test_every_stage_has_a_row_with_the_ways_that_exist():
@@ -66,8 +66,10 @@ def test_every_snippet_is_a_valid_change_of_an_example(at):
     snippet = yaml.safe_load(blocks("yaml")[at])
     base = yaml.safe_load((SERVICE / ("config/minimal.yaml" if "controllers" in snippet else "experiments/full.yaml")).read_text())
     found, stored = laid(base, snippet), "persistence" in snippet
-    if not stored:
-        found = laid(found, {"stages": {"memory": {"backend": "memory"}}}) | {"persistence": {}}
+    if not stored or "execution" in snippet.get("stages", {}):
+        found = laid(found, {"stages": {"memory": {"backend": "memory"}}}) | {"persistence": snippet.get("persistence", {})}
+    elif "execution" in snippet["persistence"]:
+        found = laid(found, {"stages": {"execution": {"enabled": True, "mode": "direct"}}})
     found = resolve.settings(found)
     experiment = Experiment(found, env=ENV | {"MODEL_KEY": "x"})
     assert experiment.plan()
@@ -75,7 +77,7 @@ def test_every_snippet_is_a_valid_change_of_an_example(at):
         experiment.verify()    # reads the keys too
 
 
-def test_the_table_of_requests_is_complete():
+def test_the_table_of_requests_is_complete(tmp_path):
     named = {re.match(r"`(\w+)`", row[0])[1] for row in rows("Requests of an operator")}
     offered = {"intent", "tools", "tool", "show", "list", *operator_intake._FIELDS}
     full, manual = (yaml.safe_load((SERVICE / f"experiments/{n}.yaml").read_text()) for n in ("full", "manual"))
@@ -85,6 +87,10 @@ def test_the_table_of_requests_is_complete():
         parts = Experiment(resolve.settings(laid(full, {"stages": change})), env=ENV).build()
         offered |= parts["operators"]._offers.keys()
     offered |= Experiment(resolve.settings(manual), env=ENV).build()["operators"]._offers.keys()
+    for name in ("outcomes", "execution"):
+        (tmp_path / name).mkdir()
+    acting = laid(yaml.safe_load((SERVICE / "experiments/direct.yaml").read_text()), {"persistence": {n: str(tmp_path / n) for n in ("outcomes", "execution")}})
+    offered |= Experiment(resolve.settings(acting), env=ENV).build()["operators"]._offers.keys()
     assert named == offered
 
 

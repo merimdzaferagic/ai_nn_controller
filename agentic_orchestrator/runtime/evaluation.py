@@ -1,9 +1,9 @@
-"""Closes the loop: a suggestion that somebody carried out is observed, judged, and known to the next review.
+"""Closes the loop: a suggestion that was carried out is observed, judged, and known to the next review.
 
     suggestion -> report -> later readings -> judgement -> [lesson] -> next review
 
 This runs beside the reviews. A report is the word of an operator, who does the work with their own
-means. Only later readings show what came of it. A model may doubt them, but never improve them.
+means, or of the execution stage. Only later readings show what came of it. A model may doubt them, but never improve them.
 """
 
 from abc import ABC, abstractmethod
@@ -102,20 +102,40 @@ class Evaluation:
 
     # For the reviews
 
-    def offer(self, turn, units):
-        """Remember what was known when this suggestion was shown."""
+    def _trial(self, turn, units):
+        """Return what is known now about the suggestion of this turn."""
         candidate, found = turn.candidate, self._context.snapshot(partial=True)
         decisions = {name: dict(row) for name, row in self._setup.items()}
         for name, status in turn.said.items():
             decisions.setdefault(name, {})["status"] = status
         if turn.known.get("guides"):
             decisions["skills"]["used"] = [{"name": g["name"], "version": g["version"]} for g in turn.known["guides"]]
-        self._open.pop(candidate.id, None)
-        self._open[candidate.id] = Trial(
+        return Trial(
             candidate.document(), turn.goal.resource_id, {m: turn.values[m] for m, _, _ in candidate.expect if m in turn.values},
             tuple((m, units[m], low, high) for m, low, high in candidate.expect), decisions, found.digest if found else None)
+
+    def offer(self, turn, units):
+        """Remember what was known when this suggestion was shown."""
+        self._open.pop(turn.candidate.id, None)
+        self._open[turn.candidate.id] = self._trial(turn, units)
         while len(self._open) > MAX_OPEN:
             self._open.popitem(last=False)
+
+    def carried(self, turn, units, at):
+        """Start the observation of what the service itself is about to carry out."""
+        self._open.pop(turn.candidate.id, None)
+        self.book.report(self._trial(turn, units), "orchestrator", at, None, self._environment)
+
+    def answered(self, key, receipt, *, over):
+        """Add the receipt. over says that it was not carried out, so there is nothing to observe."""
+        if over:
+            self.book.cancel(key)
+        elif receipt:
+            self.book.confirm(key, receipt)
+
+    def busy(self, resource):
+        """Say whether something that was carried out at this node is still without an outcome."""
+        return any(t.resource == resource and t.state in ("observing", "waiting") for t in self.book.all())
 
     def about(self, goal):
         """Return the trials of one goal, newest first."""
@@ -230,7 +250,7 @@ class Evaluation:
         if self.book.find(trial.id) is None and self._view(trial) is None:
             raise Refused("not-active")
         try:
-            found = self.book.report(trial, operator.name, at, receipt, self._environment)
+            found = self.book.report(trial, f"operator:{operator.name}", at, receipt, self._environment)
         except ValueError as no:
             raise Refused(str(no)) from None
         self._open.pop(trial.id, None)
@@ -276,8 +296,9 @@ class EvaluationStage(Stage):
 
     async def run(self, turn):
         rows = self._evaluation.about(turn.goal.record_id)
-        if turn.candidate:
+        shown = turn.candidate and turn.execution == "none"
+        if shown:
             self._evaluation.offer(turn, self._units)
         known = [t for t in rows if t.state == "judged"][:TOLD]
-        status = "open" if turn.candidate else "observing" if any(t.state == "observing" for t in rows) else "known" if known else "none"
+        status = "open" if shown else "observing" if any(t.state == "observing" for t in rows) else "known" if known else "none"
         return Outcome(status, None, {"results": [{"candidate": t.id, "outcome": t.outcome, "by": t.by, "check": t.check} for t in known]})

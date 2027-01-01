@@ -20,10 +20,11 @@ from agentic_orchestrator.runtime.experiment import Experiment  # noqa: E402
 SERVICE = ROOT / "agentic_orchestrator"
 MINIMAL = SERVICE / "config/minimal.yaml"
 EXAMPLES = {path.stem: path for path in (SERVICE / "experiments").glob("*.yaml")} | {"minimal": MINIMAL}
-STAGES = ("intent", "tools", "reasoner", "planning", "twin", "assurance", "governance", "memory", "skills", "correlation", "evaluation", "learning")
+STAGES = ("intent", "tools", "reasoner", "planning", "twin", "assurance", "governance", "execution", "memory", "skills", "correlation", "evaluation", "learning")
+MANUAL = tuple(s for s in STAGES if s != "execution")    # in full.yaml a person carries it out
 
 NEEDS = {name: ("reasoner",) for name in ("tools", "planning", "assurance", "memory", "skills", "correlation")} | {
-    "twin": ("planning",), "governance": ("planning",), "evaluation": ("planning",), "learning": ("evaluation", "memory")}
+    "twin": ("planning",), "governance": ("planning",), "execution": ("planning", "evaluation"), "evaluation": ("planning",), "learning": ("evaluation", "memory")}
 
 BASE = ["goals", "context", "readings", "evidence"]
 # A module that is only loaded by its own stage, or by nobody.
@@ -31,10 +32,10 @@ MODULES = {
     "tools": {"context.tool_executor"}, "planning": {"reasoning.planning"},
     "twin": {"twin_adapter.evaluation", "twin_adapter.simulation"}, "governance": {"runtime.governance", "runtime.signatures"},
     "memory": {"retrieval.experience"}, "skills": {"reasoning.guidance"}, "correlation": {"context.comparisons"},
-    "evaluation": {"runtime.evaluation", "retrieval.outcomes"}, "learning": {"retrieval.learning"}}
+    "evaluation": {"runtime.evaluation", "retrieval.outcomes"}, "execution": {"runtime.execution"}, "learning": {"retrieval.learning"}}
 REVIEW = {"runtime.reviewers", "runtime.decisions"}    # assurance and governance share them
 MODEL = {"reasoning.providers.configuration"}
-NEVER = ("guarded", "coordination", "catalogue", "dummy_exercise", "assurance", "workflows", "runtime.actions")
+NEVER = ("guarded", "coordination", "catalogue", "dummy_exercise", "assurance", "workflows", "runtime.actions", "runtime.handover")
 
 PROFILES = {
     # name: (stages that are on, parts, questions for each model)
@@ -43,10 +44,12 @@ PROFILES = {
     "assurance": ("reasoner assurance", [*BASE, "models", "operators", "reasoner", "assurance", "loop"],
                   {"example-model": ["reasoner"], "another-model": ["assurance"]}),
     "manual": ("intent tools reasoner planning assurance governance evaluation", [*BASE, "tools", "operators", "evaluation", "reasoner", "loop"], {}),
-    "full": (" ".join(STAGES), [*BASE, "models", "tools", "memory", "skills", "correlation", "predictions", "operators", "evaluation", "reasoner",
+    "direct": ("intent reasoner planning execution evaluation", [*BASE, "models", "operators", "evaluation", "reasoner", "execution", "loop"],
+               {"example-model": ["intent", "planning", "reasoner"]}),
+    "full": (" ".join(MANUAL), [*BASE, "models", "tools", "memory", "skills", "correlation", "predictions", "operators", "evaluation", "reasoner",
                                 "assurance", "journal", "loop"],
              {"example-model": ["intent", "planning", "reasoner", "skills", "twin"], "another-model": ["assurance", "evaluation"]})}
-KEPT = {"context", "goals", "journal", "memory", "outcomes"}
+KEPT = {"full": {"context", "goals", "journal", "memory", "outcomes"}, "direct": {"outcomes", "execution"}}
 
 
 def run(name, folder, changes=None, *more):
@@ -90,9 +93,13 @@ def test_a_profile_builds_loads_contacts_and_writes_only_what_it_needs(tmp_path,
     assert not [m for m in loaded if any(m == n or m.startswith(n + ".") for n in NEVER)]
     # Nothing but the controller and the model is contacted, and no other process starts.
     assert found["connects"] == ["controller"] + (["model"] if asked else []) and found["started"] == [] and found["tasks"] == []
-    assert {w.split("/")[0] for w in found["writes"]} == (KEPT if name == "full" else set())
-    # The controller only answers reads, and nothing is ever carried out.
-    assert set(found["tools"]) <= {"Demo_get_measurements"} and found["execution"] == ["none"]
+    assert {w.split("/")[0] for w in found["writes"]} == KEPT.get(name, set())
+    # The controller only answers reads, except where the file lets the Orchestrator act, and there exactly once.
+    if name == "direct":
+        assert found["tools"] == ["Demo_tune_once"] and found["execution"] == ["accepted", "none"] and found["acted"] == 1
+        assert found["outcome"] == ["success", "success", "rule"]
+    else:
+        assert set(found["tools"]) <= {"Demo_get_measurements"} and found["execution"] == ["none"] and not found["acted"]
     # Goals start by themselves only where nothing can lead to an action.
     assert found["intent"] == ("active" if name == "minimal" else "draft")
 
@@ -133,7 +140,11 @@ def test_a_stage_works_with_only_what_it_says_it_needs(stage):
     def only(doc):
         for name in doc["stages"]:
             doc["stages"][name]["enabled"] = name in on
+        doc["stages"].setdefault("execution", {})["enabled"] = "execution" in on
         del doc["persistence"]
+        if stage == "execution":
+            doc["stages"]["execution"]["mode"] = "direct"
+            doc["persistence"] = {"outcomes": "/outcomes", "execution": "/execution"}
         if stage == "governance":
             doc["stages"]["governance"]["policies"] = []
         doc["stages"]["memory"]["backend"] = "memory"
@@ -142,7 +153,7 @@ def test_a_stage_works_with_only_what_it_says_it_needs(stage):
     assert set(plan["stages"]) == on
 
 
-@pytest.mark.parametrize("stage", [s for s in STAGES if s != "reasoner"])
+@pytest.mark.parametrize("stage", [s for s in MANUAL if s != "reasoner"])
 def test_a_stage_can_be_turned_off_alone_or_the_file_says_who_needs_it(stage):
     def off(doc):
         doc["stages"][stage]["enabled"] = False
@@ -156,7 +167,7 @@ def test_a_stage_can_be_turned_off_alone_or_the_file_says_who_needs_it(stage):
         with pytest.raises(ValueError, match=needed_by[stage]):
             planned(found)
     else:
-        assert set(planned(found)["stages"]) == set(STAGES) - {stage}
+        assert set(planned(found)["stages"]) == set(MANUAL) - {stage}
 
 
 def test_every_stage_of_the_file_is_in_the_table():

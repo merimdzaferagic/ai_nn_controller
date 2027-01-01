@@ -1,12 +1,13 @@
 """What happens to a finished judgement: the configured stages, one after another, and then the end or the next look.
 
-    [correlation, skills] -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> no execution
+    [correlation, skills] -> judgement -> [planning] -> [twin] -> [assurance] -> [governance] -> [execution]
                  ^                                                                                         |
-                 +---- [evaluation]: later readings, if somebody did it themselves <-----------------------+
+                 +---- [evaluation]: later readings, if it was carried out <------------------------------+
 
 The coordinator gathers the evidence and asks for the judgement. This part runs the stages in
 brackets that the configuration names, and no other. A stage that fails leaves its reason and
-no result, and is never taken as a consent. Nothing here can carry out what a stage suggests.
+no result, and is never taken as a consent. Only the execution stage can carry something out, and it
+is off unless the operator's file turns it on.
 """
 
 from abc import ABC, abstractmethod
@@ -62,6 +63,8 @@ class Turn:
     simulated: tuple = ()    # Predictions about earlier suggestions for this goal
     known: dict = field(default_factory=dict)    # {part before the judgement: what it found}
     trials: tuple = ()    # what somebody carried out for this goal, newest first
+    execution: str = "none"    # what the service itself did with the suggestion
+    waits: bool = False    # the execution stage may send the next one without anybody's help
     withheld: tuple | None = None    # (stage, id of the suggestion that it did not let through)
 
     @property
@@ -100,6 +103,12 @@ class Turn:
     def failed(self, what):
         """Say whether the last time that exactly this was done for this goal was a failure."""
         return next((t.outcome == "failure" for t in self.trials if t.outcome and t.what == what), False)
+
+    def achieved(self, one):
+        """Say whether the last change of this goal was exactly this, worked, and still shows what was expected."""
+        last = next((t for t in self.trials if t.outcome), None)
+        return (last is not None and last.outcome == "success" and last.what == one.what and bool(one.expect)
+                and all(m in self.values and low <= self.values[m] <= high for m, low, high in one.expect))
 
     def contradicted(self, what):
         """Say whether a simulation that still counts spoke against exactly this."""
@@ -156,6 +165,9 @@ class Cycle:
         for stage in self.stages if view else ():
             outcome = await self._one(stage, turn)
             if self._stands(review) is None:    # what was found is about something that is over
+                if turn.execution != "none":    # except that it was done
+                    done.append((stage.name, stage.mode, outcome))
+                    break
                 outcome, turn.candidate = Outcome("stopped", "goal"), None
             done.append((stage.name, stage.mode, outcome))
             turn.said[stage.name] = outcome.status
@@ -197,7 +209,7 @@ class Cycle:
             doc["reviewed"] = {name: turn.said.get(name, "off") for name in ("assurance", "governance")}
         if turn.withheld:
             doc["withheld"] = dict(zip(("stage", "candidate"), turn.withheld))
-        return doc | {"execution": "none", "next": ending or "review"}
+        return doc | {"execution": turn.execution, "next": ending or "review"}
 
     # The end
 
@@ -217,6 +229,8 @@ class Cycle:
             holds = self._count(self._held, goal.record_id, (turn.view.revision, met(limits, turn.values) is True))
             if self._held[goal.record_id][0][1] and holds >= ending.steady:
                 return "achieved"
+        if turn.said.get("execution") == "held-back" and turn.waits:
+            return None    # it goes on by itself later
         if ending.repeats and turn.candidate:
             key = turn.view.revision, turn.candidate.what, tuple(sorted(turn.values.items()))
             if self._count(self._same, goal.record_id, key) >= ending.repeats:

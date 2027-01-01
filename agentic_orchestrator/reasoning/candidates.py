@@ -14,7 +14,7 @@ from ..observation.evidence import _number
 from ..observation.metrics import _require
 
 KINDS = "operation", "command"
-RESERVED = "action", "expires_at"    # only the separate guard may fill these
+RESERVED = "action", "expires_at"    # only the guard or the execution stage may fill these
 NODE = "node_id"
 MAX_OPEN = 64
 MAX_WORDS = 512
@@ -37,6 +37,7 @@ class Offer:
     fields: tuple[Input, ...]
     open: tuple[str, ...]
     until: float
+    schema: str = ""    # canonical JSON
 
     def limits(self, name):
         return next((limit for limit in self.entry.limits if limit.name == name), None)
@@ -150,7 +151,7 @@ class CandidateDesk:
             return None
         return Offer(entry, controller, node, name, row.kind, row.digest,
                      tuple(f for f in wanted.fields if f.name not in (NODE, *RESERVED)),
-                     tuple(f.name for f in wanted.fields if f.name in RESERVED), row.claim.until)
+                     tuple(f.name for f in wanted.fields if f.name in RESERVED), row.claim.until, row.schema)
 
     def find(self, resource, app, operation):
         """Return the offer that a person or a file names."""

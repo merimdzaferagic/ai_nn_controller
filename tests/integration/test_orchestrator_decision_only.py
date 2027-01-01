@@ -1,4 +1,4 @@
-"""The service decides and shows. No setting, model or operator request makes it act."""
+"""The service decides and shows. Only stages.execution can make it act, and no model or operator request can."""
 
 import ast
 import asyncio
@@ -21,14 +21,14 @@ SERVICE = ROOT / "agentic_orchestrator"
 LOOKING = "_get_measurements", "_get_state", "_get_command_result", "_list_command_results", "_get_job"
 
 
-@pytest.mark.parametrize("stage", ["execution", "executor", "actuation", "guard"])
-def test_no_setting_offers_to_act(stage):
+@pytest.mark.parametrize("stage", ["executor", "actuation", "guard"])
+def test_no_other_setting_offers_to_act(stage):
     with pytest.raises(resolve.Invalid, match=stage):
         resolve.settings({"version": 1, "stages": {stage: {"enabled": True}}})
 
 
-def test_two_modules_use_tools_of_a_controller_and_none_uses_the_guard():
-    """observation/mcp.py is the other side: it answers what others ask about this service."""
+def test_only_these_modules_use_tools_of_a_controller_and_none_uses_the_guard():
+    """Two only look, and runtime/execution.py acts. observation/mcp.py is the other side: it answers what others ask about this service."""
     sending, guard = set(), set()
     for path in SERVICE.rglob("*.py"):
         name = path.relative_to(SERVICE).as_posix()
@@ -42,7 +42,7 @@ def test_two_modules_use_tools_of_a_controller_and_none_uses_the_guard():
                     guard.add(name)
             if isinstance(node, ast.Constant) and node.value == "tools/call":
                 sending.add(name)
-    assert sending == {"observation/mcp.py", "observation/mcp_source.py", "context/tool_executor.py"} and not guard
+    assert sending == {"observation/mcp.py", "observation/mcp_source.py", "context/tool_executor.py", "runtime/execution.py"} and not guard
 
 
 def test_a_whole_session_only_looks_although_everybody_asks_for_a_command(tmp_path):
