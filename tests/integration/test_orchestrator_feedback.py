@@ -420,7 +420,9 @@ def trial(**more):
 def test_only_an_independent_reading_of_the_right_thing_in_time_counts():
     now = [110.0]
     kept = book(now)
-    kept.report(trial(), "alice", None, None, PLACE)
+    with pytest.raises(ValueError, match="invalid reporter"):
+        kept.report(trial(), "alice", None, None, PLACE)
+    kept.report(trial(), "operator:alice", None, None, PLACE)
     now[0] = 120.0
     good = reading(119.0)
     for wrong, reason in ((reading(119.0, resource="node:lab:8"), "wrong-scope"), (reading(119.0, environment_id="other"), "wrong-scope"),
@@ -436,14 +438,14 @@ def test_only_an_independent_reading_of_the_right_thing_in_time_counts():
 def test_a_report_after_the_end_of_a_suggestion_is_refused():
     now = [500.0]
     with pytest.raises(ValueError, match="wrong-time"):
-        book(now).report(trial(), "alice", None, None, PLACE)
+        book(now).report(trial(), "operator:alice", None, None, PLACE)
 
 
 def test_a_file_that_was_changed_or_belongs_elsewhere_is_refused(tmp_path):
     from agentic_orchestrator.goal_lifecycle.storage import FileStore
     from agentic_orchestrator.retrieval.outcomes import NAMESPACE, OutcomeBook
     store, now = FileStore(tmp_path, name="outcomes.json", namespace=NAMESPACE), [110.0]
-    book(now, store).report(trial(), "alice", None, None, PLACE)
+    book(now, store).report(trial(), "operator:alice", None, None, PLACE)
     assert book(now, store).all()[0].applied["by"] == "operator:alice"
     with pytest.raises(ValueError, match="another environment"):
         OutcomeBook(("synthetic", "other"), store, window=60, clock=lambda: now[0])

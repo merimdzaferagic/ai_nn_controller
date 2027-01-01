@@ -1,0 +1,43 @@
+# The Orchestrator carries out what it suggests, looks at later readings, and uses the result for its next step.
+# It acts only on the operation, node and values listed here. Try it with DUMMY nodes first.
+version: 1
+enabled: true
+inspection: true
+controllers:
+  - name: lab
+    origin: "http://aic_server:8000"
+    nodes: [3, 8]       # all nodes that the app's tool names
+    metrics:
+      - {field: gain, unit: dB, time: sent}
+operators:
+  - name: alice
+    token_env: ALICE_TOKEN
+models:
+  default:
+    endpoint: "http://model:8080/v1/chat/completions"
+    model: example-model
+persistence:            # both are needed, so that a restart repeats nothing
+  outcomes: /outcomes
+  execution: /execution
+stages:
+  intent:
+    enabled: true
+  reasoner:
+    enabled: true
+  planning:
+    enabled: true
+    operations:
+      - app: Demo
+        operation: tune_once
+        purpose: Set the gain once
+        nodes: [3]
+        limits: {gain: {low: 10, high: 60}}
+        expect: [{metric: gain, low: 45, high: 55}]
+  execution:
+    enabled: true
+    mode: direct
+    per_hour: 4
+    stop_after_failures: 1
+  evaluation:
+    enabled: true
+    window: 60

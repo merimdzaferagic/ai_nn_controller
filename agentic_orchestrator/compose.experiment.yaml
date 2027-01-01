@@ -30,6 +30,7 @@ services:
       - context:/context
       - memory:/memory
       - outcomes:/outcomes
+      - execution:/execution
 networks:
   controllers:
     name: ${AGENTIC_CONTROLLER_NETWORK:?set it to the network of the controllers}
@@ -40,3 +41,4 @@ volumes:
   context:
   memory:
   outcomes:
+  execution:

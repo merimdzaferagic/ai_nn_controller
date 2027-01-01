@@ -66,15 +66,19 @@ The service can also run an optional
 controller. Operator intake, a language model, notes, decision records and a journal are further
 options. Each is off until its own configuration names it. The
 [shadow example](agentic_orchestrator/SHADOW.md) runs the parts together and sends no command.
-Only the separate [guard](agentic_orchestrator/GUARDED.md) can ask an app to act. It calls one named
-app operation after an operator's approval. Never let the service, a model, a skill or a twin call
-an app or send a command. Read
+The separate [guard](agentic_orchestrator/GUARDED.md) can ask an app to act. It calls one named
+app operation after an operator's approval. The Orchestrator may call an app operation itself only if
+the operator sets `execution.mode: direct`, and only for the operations, nodes and limits listed in
+that file. With `execution.commands: true` this also applies to the app's listed commands. In every
+other case never let the service call an app or send a command. Never let a model, a skill or a twin
+call an app or send a command. Read
 [Before you connect real equipment](agentic_orchestrator/GUARDED.md#before-you-connect-real-equipment)
 before you name your own app in the guard's configuration.
 
 An experiment can also be described in [one YAML file](agentic_orchestrator/EXPERIMENTS.md), with
 every optional stage off by default. The rules above hold for all of its stages: they read, judge
-and suggest, and none of them carries anything out.
+and suggest. Only the [execution stage](agentic_orchestrator/EXPERIMENTS.md#let-the-orchestrator-act)
+carries something out.
 
 Four offline examples in `assurance` and `dummy_exercise` stay outside the service image.
 Their earlier import paths at the repository root still work.

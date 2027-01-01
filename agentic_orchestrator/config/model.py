@@ -242,6 +242,7 @@ class Persistence:
     journal: str | None = option(optional(path), None)
     memory: str | None = option(optional(path), None)
     outcomes: str | None = option(optional(path), None)
+    execution: str | None = option(optional(path), None)
 
 
 # Stages
@@ -334,7 +335,7 @@ class Expect:
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """One operation of an app that may be suggested. This list permits no call."""
+    """One operation of an app that may be suggested. Only stages.execution can have it carried out."""
 
     app: str = option(text(128))
     operation: str = option(name)    # without the name of the app
@@ -425,6 +426,29 @@ class Governance:
     enabled: bool = option(flag, False)
     mode: str = option(one_of("deterministic", "manual"), "manual")
     policies: tuple[Policy, ...] = option(items(part(Policy), unique="name", most=64), ())
+
+
+@dataclass(frozen=True, slots=True)
+class GuardedAction:
+    """What the file of the guard calls one operation at one node."""
+
+    name: str = option(name)
+    operation: str = option(_NAME)    # App_operation
+    node: str = option(node)
+
+
+@dataclass(frozen=True, slots=True)
+class Execution:
+    """Who carries out a suggestion. Off: a person. guard: the separate guard. direct: the Orchestrator itself."""
+
+    enabled: bool = option(flag, False)
+    mode: str = option(one_of("direct", "guard"), "guard")    # nothing becomes direct unless the file says so
+    per_hour: int = option(count(1, 1000), 4)
+    stop_after_failures: int = option(count(1, 100), 1)
+    timeout: float = option(number(0.1, 60), 30)    # for one answer
+    commands: bool = option(flag, False)    # direct: also the listed commands, which pass by the app's own logic
+    socket: str | None = option(optional(path), None)    # guard: where it asks whether a request still stands
+    actions: tuple[GuardedAction, ...] = option(items(part(GuardedAction), unique="name", most=64), ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,6 +549,7 @@ class Stages:
     twin: Twin = option(part(Twin), Twin())
     assurance: Assurance = option(part(Assurance), Assurance())
     governance: Governance = option(part(Governance), Governance())
+    execution: Execution = option(part(Execution), Execution())
     memory: Memory = option(part(Memory), Memory())
     skills: Skills = option(part(Skills), Skills())
     correlation: Correlation = option(part(Correlation), Correlation())
@@ -535,8 +560,7 @@ class Stages:
     ELSEWHERE: ClassVar[dict] = {
         "commitments": "coordination/ is a library with local examples, and not part of the service",
         "cooperation": "coordination/ is a library with local examples, and not part of the service",
-        "workflows": "workflows/ holds local examples, and is not part of the service that this file describes",
-        "execution": "carrying out an operation is not part of the service. The guarded profile has its own settings"}
+        "workflows": "workflows/ holds local examples, and is not part of the service that this file describes"}
 
     @property
     def enabled(self):

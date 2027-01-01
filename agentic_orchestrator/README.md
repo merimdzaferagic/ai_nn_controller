@@ -1752,7 +1752,8 @@ exact commands and how to follow one review from goal to outcome.
 
 [GUARDED.md](GUARDED.md) describes an optional guard in its own container. It runs one action that
 the service recommended and an operator approved, at most once, through a normal control app. The
-service itself still sends nothing. With `actions` in the coordinator file, an admitted review also
+service itself still sends nothing here. In an experiment file you can also
+[let the Orchestrator act](EXPERIMENTS.md#let-the-orchestrator-act) without the guard. With `actions` in the coordinator file, an admitted review also
 gets an `action` in the inspection, and the log has its ID. This is data for the operator:
 
 ```json
@@ -1781,7 +1782,7 @@ anything.
 
 | Package | Contents | In the service image |
 |---|---|---|
-| `runtime` | `Service`, its configuration and backend selection, `coordinator`, and `context_reviews`, which lets it [ask with the network context](CONTEXT.md#in-the-review-loop) | yes |
+| `runtime` | `Service`, its configuration and backend selection, `coordinator`, and `context_reviews`, which lets it [ask with the network context](CONTEXT.md#in-the-review-loop). `execution` [carries out a suggestion](EXPERIMENTS.md#let-the-orchestrator-act) and `handover` gives it to the guard, both only if the file says so | yes |
 | `config` | the [one experiment file](EXPERIMENTS.md): its settings, defaults, reader and minimal example | yes |
 | `goal_lifecycle` | `goals`, `storage`, `operator_intake`, `goal_client` | yes |
 | `observation` | `evidence`, `intake`, `inspection`, `mcp`, `metrics`, `metric_ledger`, `sources`, `rest`, `mcp_source`, `transport`, `collector` | yes |

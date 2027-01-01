@@ -10,14 +10,14 @@ COPY --chmod=0444 workflows/__init__.py workflows/skills.py workflows/dummy_skil
 COPY --chmod=0444 twin_adapter/__init__.py twin_adapter/twin.py twin_adapter/simulation.py twin_adapter/evaluation.py /agentic_orchestrator/twin_adapter/
 COPY --chmod=0444 context/__init__.py context/action_handoff.py context/action_planning.py context/bindings.py context/comparisons.py context/builder.py context/consultation.py context/contracts.py context/correlation.py context/discovery.py context/feedback.py context/graph.py context/inventory.py context/memory.py context/normalization.py context/readings.py context/refresh.py context/registry.py context/scope.py context/semantics.py context/service.py context/skill_selection.py context/storage.py context/tools.py context/overview.py context/tool_executor.py /agentic_orchestrator/context/
 COPY --chmod=0444 config/__init__.py config/defaults.yaml config/fields.py config/legacy.py config/minimal.yaml config/model.py config/reader.py config/resolve.py config/secrets.py /agentic_orchestrator/config/
-COPY --chmod=0444 runtime/__init__.py runtime/actions.py runtime/assembly.py runtime/checks.py runtime/command.py runtime/cycle.py runtime/extensions.py runtime/signatures.py runtime/reviewers.py runtime/governance.py runtime/composition.py runtime/context_reviews.py runtime/coordinator.py runtime/decisions.py runtime/experiment.py runtime/feedback.py runtime/evaluation.py runtime/service.py /agentic_orchestrator/runtime/
+COPY --chmod=0444 runtime/__init__.py runtime/actions.py runtime/assembly.py runtime/checks.py runtime/command.py runtime/cycle.py runtime/extensions.py runtime/signatures.py runtime/reviewers.py runtime/governance.py runtime/composition.py runtime/context_reviews.py runtime/coordinator.py runtime/decisions.py runtime/experiment.py runtime/feedback.py runtime/evaluation.py runtime/execution.py runtime/handover.py runtime/service.py /agentic_orchestrator/runtime/
 # Earlier import paths for the modules above.
 COPY --chmod=0444 goals.py storage.py inspection.py mcp.py evidence.py memory.py scheduler.py skills.py dummy_skill.py twin.py /agentic_orchestrator/
 # Keep the original in-image import path and initialize empty named volumes.
 RUN chmod 0555 /agentic_orchestrator /agentic_orchestrator/*/ /agentic_orchestrator/*/*/ \
     && printf 'from agentic_orchestrator.goals import GoalBook, Proposal, Snapshot, Scope\n' > /goals.py \
-    && mkdir /state /journal /context /memory /outcomes /context-feedback /run/actions \
-    && chown 10001:10001 /state /journal /context /memory /outcomes /context-feedback /run/actions \
-    && chmod 0700 /state /journal /context /memory /outcomes /context-feedback /run/actions
+    && mkdir /state /journal /context /memory /outcomes /execution /context-feedback /run/actions \
+    && chown 10001:10001 /state /journal /context /memory /outcomes /execution /context-feedback /run/actions \
+    && chmod 0700 /state /journal /context /memory /outcomes /execution /context-feedback /run/actions
 USER 10001:10001
 ENTRYPOINT ["python", "-I", "-S", "/main.py"]
