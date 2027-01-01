@@ -75,6 +75,11 @@ call an app or send a command. Read
 [Before you connect real equipment](agentic_orchestrator/GUARDED.md#before-you-connect-real-equipment)
 before you name your own app in the guard's configuration.
 
+When upgrading, rebuild the standalone image before using
+[per-model proxy settings](agentic_orchestrator/EXPERIMENTS.md#models). Keep the route opt-in
+and limited to HTTPS models. Do not proxy controller REST or MCP requests. Remove `proxy_env`
+and recreate the service before rolling back to an older image.
+
 An experiment can also be described in [one YAML file](agentic_orchestrator/EXPERIMENTS.md), with
 every optional stage off by default. The rules above hold for all of its stages: they read, judge
 and suggest. Only the [execution stage](agentic_orchestrator/EXPERIMENTS.md#let-the-orchestrator-act)

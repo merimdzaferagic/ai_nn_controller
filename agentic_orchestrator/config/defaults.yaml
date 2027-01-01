@@ -49,6 +49,7 @@ goals:                  # used when an operator does not say it
 #   model: example-model
 #   api_key_file: null  # or api_key_env. Never write the key itself here
 #   api_key_env: null
+#   proxy_env: null  # optional HTTP CONNECT proxy for this HTTPS model only
 #   input_price: 0      # per million tokens
 #   output_price: 0
 #   output: json_schema # or json_object, text

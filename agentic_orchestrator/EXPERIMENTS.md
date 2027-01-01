@@ -174,6 +174,21 @@ stages:
   assurance: {model: reviewer}
 ```
 
+To reach only the HTTPS model above through an HTTP proxy, add `proxy_env: MODEL_PROXY`
+under `models.default`. Supply `MODEL_PROXY` as an HTTP origin such as `http://proxy:8080`
+without credentials, path or query. The proxy sees the destination. The service verifies the
+model hostname and certificate using the runtime trust store before sending the key or data.
+A missing or invalid proxy setting, denied CONNECT or TLS failure stops that route. It never
+falls back to a direct connection or follows a redirect. The model timeout includes setup.
+
+For Compose, add `environment: [MODEL_KEY, MODEL_PROXY]` to the `agentic_orchestrator`
+service in a local Compose override. Supply both variables from the launching shell.
+Use the same override for `--check` and startup. Keep values out of the YAML and logs.
+
+Recreate the service after changing the proxy. Remove `proxy_env` to restore direct access.
+Without that setting, even a process-wide HTTPS proxy variable has no effect on the model.
+Controller REST and MCP requests always stay direct.
+
 - **Budget:** `budgets` limits tokens, cost and reviews of one session. A model with a price needs a
   `cost_micros` above 0. If the budget is used up, no model is asked any more.
 - **Time:** keep `review.timeout` longer than the timeout of the reasoner's model. The check tells you.

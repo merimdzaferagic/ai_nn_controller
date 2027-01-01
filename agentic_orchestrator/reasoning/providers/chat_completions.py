@@ -13,6 +13,7 @@ import re
 from ...observation.evidence import _number
 from ...observation.metrics import _require, load
 from ...observation.transport import Refused, Transport
+from .tunnel import Tunnel
 from ..contract import DECISIONS, MAX_RESPONSE, RESPONSE
 from ..reasoner import NoReply, Provider, Reply, Usage
 
@@ -63,7 +64,7 @@ class ChatCompletions(Provider):
     instructions, answer = INSTRUCTIONS, SCHEMA
 
     def __init__(self, origin, path, model, *, goal_text, prices, token=None,
-                 output="json_schema", effort=False, concurrency=1, retries=1):
+                 output="json_schema", effort=False, concurrency=1, retries=1, proxy=None):
         _require(type(path) is str and _PATH.fullmatch(path), "invalid path")
         _require(type(model) is str and _MODEL.fullmatch(model), "invalid model")
         _require(type(goal_text) is bool and type(effort) is bool, "expected true or false")
@@ -73,7 +74,8 @@ class ChatCompletions(Provider):
         _require(type(output) is str and output in _FORMATS, "unknown output format")
         _require(type(concurrency) is int and 1 <= concurrency <= 8, "invalid concurrency")
         _require(type(retries) is int and 0 <= retries <= 3, "invalid retries")
-        self._transport = Transport(origin, token, chunked=True)
+        self._transport = (Transport(origin, token, chunked=True) if proxy is None
+                           else Tunnel(origin, token, proxy))
         self._path, self._model, self._goal_text = path, model, goal_text
         self._prices = Fraction(prices["input"]), Fraction(prices["output"])
         self._format, self._effort = self._formats()[output], effort

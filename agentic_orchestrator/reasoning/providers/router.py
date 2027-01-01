@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from ...config.fields import Invalid
 from ...config.secrets import secret
 from ...observation.metrics import _require, load
+from ...observation.transport import _origin
 from ..contract import MAX_RESPONSE, Allowance
 from ..reasoner import Budget, Meter, NoReply
 from .chat_completions import _object
@@ -179,10 +180,23 @@ class ModelRouter:
                 raise Invalid(f"{where}.endpoint", "a key needs https, or an endpoint on this machine")
         if (model.input_price or model.output_price) and not self._settings.budgets.cost_micros:
             raise Invalid("budgets.cost_micros", f"{where} has a price, so this needs a limit above 0")
+        proxy = None
+        if model.proxy_env is not None:
+            if address.scheme != "https":
+                raise Invalid(f"{where}.endpoint", "a proxy needs an https model")
+            field = f"{where}.proxy_env"
+            route = secret(field, variable=model.proxy_env, env=self._env)
+            try:
+                scheme, host, port = _origin(route)
+                if scheme != "http":
+                    raise ValueError
+            except ValueError:
+                raise Invalid(field, "expected an HTTP proxy origin without credentials") from None
+            proxy = host, port
         return ModelClient(f"{address.scheme}://{address.netloc}", address.path, model.model, goal_text=model.goal_text,
                            prices={"input": model.input_price, "output": model.output_price}, token=token,
                            output=model.output, effort=model.effort is not None, concurrency=model.concurrency,
-                           retries=model.retries)
+                           retries=model.retries, proxy=proxy)
 
     def status(self):
         """Describe names and spending, without addresses and keys."""
